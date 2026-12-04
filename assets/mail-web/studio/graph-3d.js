@@ -64,6 +64,12 @@ export function depthOrder(a, b) { return a.depth - b.depth; }
 
 // d3-force-3d runs off the main thread. The caller paints projected snapshots.
 export function create3DLayout(items, links, options = {}) {
+  if (!items.length) {
+    return {
+      nodes: [], edges: [], alpha: 0, step: () => false,
+      reheat() {}, dragStart() {}, dragMove() {}, dragEnd() {}, destroy() {},
+    };
+  }
   const extent = Math.max(100, 32 * Math.sqrt(items.length));
   const nodes = items.map((item, i) => {
     const z = 1 - 2 * (i + 0.5) / items.length, angle = i * 2.399963;

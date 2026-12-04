@@ -28,7 +28,7 @@ export function createGoalsView({ dom, state, actions, model: M, api }) {
     }
     if (state.mode !== "list") {
       state.mode = "list";
-      render();
+      actions.render();
     }
     createGoal();
   }
@@ -60,6 +60,8 @@ export function createGoalsView({ dom, state, actions, model: M, api }) {
             if (actions.canLeave()) {
               state.mode = id;
               actions.render();
+            } else {
+              canvas.querySelector?.("input")?.focus?.();
             }
           },
           state.mode === id ? "active" : "",

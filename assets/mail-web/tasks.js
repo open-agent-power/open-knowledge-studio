@@ -92,7 +92,7 @@ function renderOverview() {
     row.append(content,node('span',task.awaiting_confirmation?'待你确认':lifecycleNames[task.lifecycle] || '待核对','task-row-state'));
     $('taskRows').append(row);
   }
-  if (!matches.length) $('taskRows').append(node('p',query ? '没有匹配的任务。' : overviewData.tasks.length ? '这里暂无任务。' : '还没有任务。点击“创建任务”开始。','empty'));
+  if (!matches.length) $('taskRows').append(node('p',query ? '没有匹配的任务。' : overviewData.tasks.length ? '这里暂无任务。' : '还没有任务。点击左上角「新建」开始。','empty'));
 }
 function status(text, state = '') {
   $('status').textContent = text;
@@ -793,6 +793,8 @@ $('createForm').addEventListener('submit', async event => {
     const option = node('option', task.task_id); option.value = task.task_id; $('taskSelect').append(option); $('taskSelect').value = task.task_id;
     rememberTaskPosition();history.pushState({taskListScroll:$('workbench').scrollTop},'',taskUrl(task.task_id));
     ++revision; render(task); $('newTaskId').value = ''; $('newTitle').value = ''; $('newGoal').value = ''; $('createStatus').textContent = '';
+    try { overviewData = await get('/api/tasks/overview'); renderOverview(); } catch {}
+    void loadWorkReview();
   } catch (error) { $('createStatus').textContent = error.message; }
   finally { creating = false; updateCreate(); }
 });

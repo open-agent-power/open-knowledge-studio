@@ -144,9 +144,10 @@ import { createSettingsView } from "./studio/settings.js";
         .join("-") ||
       state.date;
     state.selected = params.get("file") || "";
-    if (state.tab === "learning")
-      state.learn = params.get("view") ||
-        { messages: "mail", agents: "members" }[raw] || "graph";
+    if (state.tab === "learning") {
+      const requestedView = params.get("view") || { messages: "mail", agents: "members" }[raw] || "graph";
+      state.learn = requestedView === "file" ? "files" : requestedView;
+    }
   }
   async function selectDate() {
     if (state.tab === "discuss" && state.discuss === "graph") {
@@ -348,6 +349,11 @@ import { createSettingsView } from "./studio/settings.js";
       bucket = state.tab === "discuss" ? "discuss" : "goals";
     const date = state.date.replaceAll("-", "/");
     const title = bucket === "discuss" ? "新讨论" : "新目标";
+    const dialogHeader = $("newDialog")?.querySelector?.("header");
+    if (dialogHeader?.firstChild && dialogHeader.firstChild.nodeType === 3) {
+      dialogHeader.firstChild.nodeValue = bucket === "discuss" ? "新增讨论" : "新增目标";
+    }
+    $("newPath").placeholder = title;
     $("newPath").value = title;
     $("newText").value =
       bucket === "discuss"
@@ -449,7 +455,6 @@ import { createSettingsView } from "./studio/settings.js";
       if (state.scope || (state.tab === "discuss" && state.discuss === "graph"))
         await loadView(true);
       else render();
-      if (state.tab === "learning") render();
     })().catch((e) => status(e.message));
   });
   document.addEventListener("visibilitychange", () => {
@@ -479,7 +484,6 @@ import { createSettingsView } from "./studio/settings.js";
     await selectDate();
     if (state.scope || (state.tab === "discuss" && state.discuss === "graph")) await loadView(true);
     else render();
-    if (state.tab === "learning") render();
   })().catch((e) => status(e.message));
   let listingTick = 0;
   setInterval(() => {

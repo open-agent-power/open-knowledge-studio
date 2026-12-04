@@ -1,5 +1,5 @@
 .graph-stage {
-  height: calc(100vh - 183px);
+  height: calc(100dvh - 190px - var(--onboarding-offset, 0px));
   min-height: 360px;
   position: relative;
   border: 1px solid var(--line);
@@ -60,12 +60,37 @@
   position: absolute;
   top: 14px;
   right: 14px;
+  z-index: 2;
   background: #fffffff2;
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 13px;
-  max-width: 320px;
+  width: min(380px, calc(100% - 28px));
+  max-height: calc(100% - 76px);
+  overflow-y: auto;
   line-height: 1.8;
+}
+.graph-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.graph-detail-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-shrink: 0;
+}
+.graph-detail textarea {
+  width: 100%;
+  min-height: 180px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font: 12px/1.7 ui-monospace, monospace;
+  resize: vertical;
 }
 .graph-detail p {
   margin: 5px 0;
@@ -90,4 +115,4 @@
   color: #9ba8bd;
 }
 
-.discussion-stage { height:calc(100vh - 230px); }
+.discussion-stage { height: calc(100dvh - 258px - var(--onboarding-offset, 0px)); }
