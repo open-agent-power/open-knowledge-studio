@@ -37,7 +37,10 @@ def dispatch(operation, request):
         query = request.get('query')
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 500:
             raise ValueError('Enter a question of 1-500 characters')
-        return recall(query.strip(), limit=5, knowledge_only=True, use_task=False, goal='none')
+        goal = request.get('goal', 'active')
+        if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 100:
+            raise ValueError('Choose goal mode active, none, or a goal slug')
+        return recall(query.strip(), limit=5, knowledge_only=True, use_task=False, goal=goal.strip())
     if operation == 'promote':
         if request.get('confirm_review') is not True:
             raise ValueError('Read and confirm the exact Draft before promotion')

@@ -165,7 +165,8 @@ def scopes(root, kind="goal"):
         base = root / bucket
         if not base.is_dir():
             continue
-        paths = list(islice(base.rglob('*.md'), MAX_SCAN + 1))
+        all_paths = sorted(base.rglob('*.md'), key=lambda p: p.as_posix(), reverse=True)
+        paths = all_paths[:MAX_SCAN + 1]
         if len(paths) > MAX_SCAN:
             warnings.append(f'{bucket}: listing limited to {MAX_SCAN} files')
         grouped = {}
@@ -210,7 +211,8 @@ def context_catalog(root):
         base = root / bucket
         if not base.is_dir():
             continue
-        paths = list(islice(base.rglob('*.md'), MAX_SCAN + 1))
+        all_paths = sorted(base.rglob('*.md'), key=lambda p: p.as_posix(), reverse=True)
+        paths = all_paths[:MAX_SCAN + 1]
         if len(paths) > MAX_SCAN:
             warnings.append(bucket + ': listing truncated')
         for path in sorted(paths[:MAX_SCAN]):

@@ -70,6 +70,16 @@ def coverage(root, item, data=None):
     return {'gold_count': len(gold), 'missing_count': len(missing), 'missing': missing}
 
 
+def _recent_json_files(directory: Path, limit: int) -> list[Path]:
+    def _mtime(item: Path) -> int:
+        try:
+            return item.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    return sorted(directory.glob('*.json'), key=lambda p: (_mtime(p), p.name), reverse=True)[:limit]
+
+
 def catalog(root):
     datasets = []
     for item in _registry(root)['datasets'][:100]:
@@ -81,13 +91,13 @@ def catalog(root):
         except (OSError, ValueError, KeyError, yaml.YAMLError) as exc:
             datasets.append({**item, 'error': str(exc)})
     runs, jobs, warnings = [], [], []
-    for target in islice(path(root, 'runs').glob('*.json'), 300):
+    for target in _recent_json_files(path(root, 'runs'), 300):
         try:
             result = run(root, target.stem)
             runs.append({key: value for key, value in result.items() if key != 'cases'})
         except (OSError, ValueError, KeyError) as exc:
             warnings.append(target.name + ': ' + str(exc))
-    for target in islice(path(root, 'jobs').glob('*.json'), 100):
+    for target in _recent_json_files(path(root, 'jobs'), 100):
         try:
             jobs.append(read(root, 'jobs/' + target.name))
         except (OSError, ValueError):

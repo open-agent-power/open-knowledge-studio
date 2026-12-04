@@ -511,23 +511,24 @@ def learning_reuse(root, relative, *, origin_task=None):
 
 
 def invoke(root, operation, payload):
-    """Run existing global-root APIs in an isolated process, never swap os.environ in threads."""
-    parent = Path(__file__).resolve().parent.parent
-    env = {key: value for key, value in os.environ.items() if key.upper() not in {'PYTHONPATH', 'PYTHONHOME'}}
-    env.update(OKS_ROOT=str(root.resolve()), PYTHONPATH=str(parent), PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1')
+    """Run root-resolved APIs under a thread-isolated ContextVar, never mutating os.environ."""
+    from . import config, workspace_worker
+
+    raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    if len(raw) > 65536:
+        raise ValueError('Request exceeds size limit')
     try:
-        result = subprocess.run([sys.executable, '-P', '-X', 'utf8', '-m', 'knowledge_studio.workspace_worker', operation],
-                                input=json.dumps(payload, ensure_ascii=False), cwd=parent, env=env,
-                                capture_output=True, text=True, encoding='utf-8', timeout=30,
-                                **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
-    except subprocess.TimeoutExpired:
-        raise ValueError('Operation timed out; inspect its current state before retrying') from None
-    if len(result.stdout.encode('utf-8')) > 2 * 1024 * 1024:
-        raise ValueError('Response exceeds workspace limit')
-    try:
-        value = json.loads(result.stdout)
+        request = json.loads(raw.decode('utf-8'))
     except ValueError:
         raise ValueError('Local operation failed; check the selected instance and OKS installation') from None
-    if result.returncode:
-        raise ValueError(value.get('error', 'Local operation failed'))
-    return value
+    if not isinstance(request, dict):
+        raise ValueError('Request must be an object')
+    try:
+        with config.kb_root_context(root):
+            result = workspace_worker.dispatch(operation, request)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        raise ValueError(str(exc)) from None
+    encoded = json.dumps(result, ensure_ascii=False).encode('utf-8')
+    if len(encoded) > 2 * 1024 * 1024:
+        raise ValueError('Response exceeds workspace limit')
+    return json.loads(encoded.decode('utf-8'))

@@ -190,7 +190,12 @@ def observe(root, path, text):
             ".oks/locks/observe-" + hashlib.sha256(path.encode()).hexdigest() + ".lock",
         )
     ):
-        old = json.loads(target.read_text()) if target.is_file() else None
+        old = None
+        if target.is_file():
+            try:
+                old = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                old = None
         if old is None or old["sha256"] != hashlib.sha256(text.encode()).hexdigest():
             record(
                 root,
