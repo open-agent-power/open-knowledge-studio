@@ -39,9 +39,13 @@ def test_metrics_html_cross_platform_headless_safe(tmp_path: Path, monkeypatch: 
         encoding="utf-8",
     )
     monkeypatch.setenv("OKS_ROOT", str(kb))
-    # Simulate headless Linux with neither `open` nor `xdg-open` available.
-    monkeypatch.setattr(cli.sys, "platform", "linux")
+    # Never mutate global sys.platform on macOS (breaks stdlib _sysconfigdata__linux_darwin).
     monkeypatch.setattr(cli.shutil, "which", lambda _cmd: None)
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        lambda *_a, **_kw: (_ for _ in ()).throw(FileNotFoundError("viewer unavailable")),
+    )
 
     res = CliRunner().invoke(cli.app, ["metrics", "--html"])
     assert res.exit_code == 0, res.output
@@ -50,6 +54,8 @@ def test_metrics_html_cross_platform_headless_safe(tmp_path: Path, monkeypatch: 
     html_content = out_file.read_text(encoding="utf-8")
     assert "OKS 使用记录" in html_content
     assert "<td>1</td>" in html_content
+    assert cli._open_in_system_viewer(out_file, platform="linux", os_name="posix") is False
+    assert cli._open_in_system_viewer(out_file, platform="darwin", os_name="posix") is False
 
 
 def test_kb_root_context_and_workspace_invoke_thread_isolation_and_goal_boost(

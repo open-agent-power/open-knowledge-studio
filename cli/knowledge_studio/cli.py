@@ -507,12 +507,14 @@ def lint():
                   f"Active coverage: {s['coverage_pct']:.0f}%[/dim]")
 
 
-def _open_in_system_viewer(path: Path) -> bool:
+def _open_in_system_viewer(path: Path, *, platform: str | None = None, os_name: str | None = None) -> bool:
     """Best-effort cross-platform opener; headless/missing viewer never crashes CLI."""
+    active_platform = sys.platform if platform is None else platform
+    active_os = os.name if os_name is None else os_name
     try:
-        if sys.platform == "darwin":
+        if active_platform == "darwin":
             return subprocess.run(["open", str(path)], check=False).returncode == 0
-        if os.name == "nt":
+        if active_os == "nt":
             startfile = getattr(os, "startfile", None)
             if callable(startfile):
                 startfile(str(path))
