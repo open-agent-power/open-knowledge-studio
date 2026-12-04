@@ -143,7 +143,7 @@ def _error_receipt(
     redirects: list[dict[str, Any]] | None = None,
     http_status: int | None = None,
 ) -> dict[str, Any]:
-    return {
+    receipt = {
         "schema_version": FETCH_RECEIPT_VERSION,
         "status": "failed_retryable" if retryable else "failed_final",
         "source_url": source,
@@ -157,6 +157,91 @@ def _error_receipt(
         "error": {"code": code, "message": message, "retryable": retryable},
         "next_action": "retry" if retryable else "user_review",
     }
+    return receipt
+
+
+def _classify_transport_error(
+    exc: BaseException,
+    *,
+    source: str,
+    normalized: str | None,
+    started_at: str,
+    redirects: list[dict[str, Any]],
+    fetch_mode: str,
+    sample_limit: int = 64 * 1024,
+) -> dict[str, Any]:
+    """Classify HTTP, TLS, DNS, and timeout transport errors consistently.
+
+    Note that ``HTTPError`` subclasses ``URLError`` in ``urllib.error`` and
+    ``urllib.request`` often wraps ``ssl.SSLError`` inside ``URLError.reason``;
+    checking ``HTTPError`` and ``reason`` explicitly avoids misclassifying HTTP
+    4xx or TLS verification failures as retryable ``NETWORK_FAILED`` errors.
+    """
+    if isinstance(exc, HTTPError):
+        try:
+            sample = exc.read(sample_limit)
+        except Exception:
+            sample = b""
+        if _looks_like_challenge(sample, getattr(exc, "url", None)):
+            code, retryable = "CHALLENGE_REQUIRED", False
+        elif exc.code in {401, 407}:
+            code, retryable = "AUTH_REQUIRED", False
+        elif exc.code in {403, 451}:
+            code, retryable = "FORBIDDEN", False
+        elif exc.code == 404:
+            code, retryable = "NOT_FOUND", False
+        elif exc.code == 429:
+            code, retryable = "RATE_LIMITED", True
+        elif 500 <= exc.code <= 599:
+            code, retryable = "UPSTREAM_UNAVAILABLE", True
+        else:
+            code, retryable = "HTTP_ERROR", False
+        receipt = _error_receipt(
+            source,
+            normalized,
+            code,
+            f"HTTP {exc.code}: {exc.reason}",
+            retryable=retryable,
+            started_at=started_at,
+            redirects=redirects,
+            http_status=exc.code,
+        )
+        receipt["fetch_mode"] = fetch_mode
+        if code in {"AUTH_REQUIRED", "CHALLENGE_REQUIRED"}:
+            receipt["status"] = "needs_user_action"
+            receipt["next_action"] = "visible_browser_or_manual_snapshot"
+        if exc.code == 429:
+            receipt["retry_after"] = _header_value(exc.headers, "Retry-After")
+        return receipt
+
+    if isinstance(exc, ssl.SSLError):
+        code, message, retryable = "TLS_FAILED", str(exc), False
+    elif isinstance(exc, (socket.timeout, TimeoutError)):
+        code, message, retryable = "FETCH_TIMEOUT", str(exc), True
+    elif isinstance(exc, URLError):
+        reason = exc.reason
+        if isinstance(reason, socket.gaierror):
+            code, message, retryable = "DNS_FAILED", str(reason), True
+        elif isinstance(reason, (socket.timeout, TimeoutError)):
+            code, message, retryable = "FETCH_TIMEOUT", str(reason), True
+        elif isinstance(reason, ssl.SSLError):
+            code, message, retryable = "TLS_FAILED", str(reason), False
+        else:
+            code, message, retryable = "NETWORK_FAILED", str(reason), True
+    else:
+        code, message, retryable = "NETWORK_FAILED", str(exc), True
+
+    receipt = _error_receipt(
+        source,
+        normalized,
+        code,
+        message,
+        retryable=retryable,
+        started_at=started_at,
+        redirects=redirects,
+    )
+    receipt["fetch_mode"] = fetch_mode
+    return receipt
 
 
 def safe_redirect_chain(
@@ -329,56 +414,16 @@ def probe_url(
             started_at=started_at,
             redirects=redirect_handler.redirects,
         )
-    except HTTPError as exc:
-        try:
-            sample = exc.read(max_bytes)
-        except Exception:
-            sample = b""
-        if _looks_like_challenge(sample, getattr(exc, "url", None)):
-            code, retryable = "CHALLENGE_REQUIRED", False
-        elif exc.code in {401, 407}:
-            code, retryable = "AUTH_REQUIRED", False
-        elif exc.code in {403, 451}:
-            code, retryable = "FORBIDDEN", False
-        elif exc.code == 404:
-            code, retryable = "NOT_FOUND", False
-        elif exc.code == 429:
-            code, retryable = "RATE_LIMITED", True
-        elif 500 <= exc.code <= 599:
-            code, retryable = "UPSTREAM_UNAVAILABLE", True
-        else:
-            code, retryable = "HTTP_ERROR", False
-        receipt = _error_receipt(
-            source,
-            normalized,
-            code,
-            f"HTTP {exc.code}: {exc.reason}",
-            retryable=retryable,
+    except (HTTPError, URLError, socket.timeout, TimeoutError, ssl.SSLError) as exc:
+        return _classify_transport_error(
+            exc,
+            source=source,
+            normalized=normalized,
             started_at=started_at,
             redirects=redirect_handler.redirects,
-            http_status=exc.code,
+            fetch_mode="http_probe",
+            sample_limit=max_bytes,
         )
-        if code in {"AUTH_REQUIRED", "CHALLENGE_REQUIRED"}:
-            receipt["status"] = "needs_user_action"
-            receipt["next_action"] = "visible_browser_or_manual_snapshot"
-        if exc.code == 429:
-            receipt["retry_after"] = _header_value(exc.headers, "Retry-After")
-        return receipt
-    except (socket.timeout, TimeoutError) as exc:
-        return _error_receipt(source, normalized, "FETCH_TIMEOUT", str(exc), retryable=True, started_at=started_at)
-    except ssl.SSLError as exc:
-        return _error_receipt(source, normalized, "TLS_FAILED", str(exc), retryable=False, started_at=started_at)
-    except URLError as exc:
-        reason = exc.reason
-        if isinstance(reason, socket.gaierror):
-            code, retryable = "DNS_FAILED", True
-        elif isinstance(reason, (socket.timeout, TimeoutError)):
-            code, retryable = "FETCH_TIMEOUT", True
-        elif isinstance(reason, ssl.SSLError):
-            code, retryable = "TLS_FAILED", False
-        else:
-            code, retryable = "NETWORK_FAILED", True
-        return _error_receipt(source, normalized, code, str(reason), retryable=retryable, started_at=started_at)
 
 
 def fetch_url(
@@ -506,19 +551,15 @@ def fetch_url(
             receipt["next_action"] = "visible_browser_or_manual_snapshot"
         return receipt
     except (HTTPError, URLError, socket.timeout, TimeoutError, ssl.SSLError) as exc:
-        retryable = isinstance(exc, (URLError, socket.timeout, TimeoutError))
-        receipt = _error_receipt(
-            source,
-            normalized,
-            "NETWORK_FAILED" if retryable else "HTTP_ERROR",
-            str(exc),
-            retryable=retryable,
+        return _classify_transport_error(
+            exc,
+            source=source,
+            normalized=normalized,
             started_at=started_at,
             redirects=redirect_handler.redirects,
-            http_status=getattr(exc, "code", None),
+            fetch_mode="http_snapshot",
+            sample_limit=min(max_bytes, 64 * 1024),
         )
-        receipt["fetch_mode"] = "http_snapshot"
-        return receipt
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

@@ -8,6 +8,7 @@ availability is verified by each Provider's own ``probe.py``.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from importlib.resources import files
 from pathlib import Path
@@ -247,7 +248,9 @@ def _check_provider_health(provider: dict[str, Any]) -> list[dict[str, Any]]:
             "suggestion": None if available else f"oks capability install {install_name}",
         })
     elif pypi_pkg:
-        checks.append(_check_python_import(pypi_pkg))
+        pkg_base = re.split(r"[<>=!~;\[]", str(pypi_pkg), maxsplit=1)[0].strip()
+        import_name = str(requirements.get("python_import") or pkg_base.replace("-", "_")).strip()
+        checks.append(_check_python_import(import_name, pkg_base))
 
     # Special cases
     if pid == "agent-runtime":
