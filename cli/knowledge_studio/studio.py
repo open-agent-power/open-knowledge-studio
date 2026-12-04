@@ -48,14 +48,16 @@ def _read_document(root, relative):
             else relative.split('/')[0])
     if kind == 'mail':
         from .mail import parse_message_text
-        meta = parse_message_text(root / relative, item['text'])['meta']
+        parsed_mail = parse_message_text(root / relative, item['text'])
+        meta = parsed_mail['meta']
         # Keep the original Markdown heading, whitespace and source line identities.
         front = re.match(r'\A\ufeff?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)', item['text'])
         body = item['text'][front.end():] if front else item['text']
         offset = item['text'][:len(item['text']) - len(body)].count('\n')
+        title = _mail_title(meta.get('title') or parsed_mail.get('title'), body, Path(relative).stem)
     else:
         meta, body, offset = _markdown(item['text'])
-    title = _title(body, str(meta.get('title') or Path(relative).stem)) if kind == 'goal' else str(meta.get('title') or _title(body, Path(relative).stem))
+        title = _title(body, str(meta.get('title') or Path(relative).stem)) if kind == 'goal' else str(meta.get('title') or _title(body, Path(relative).stem))
     return {**item, 'title': title, 'kind': kind}, meta, body, offset
 
 
@@ -77,6 +79,25 @@ def _markdown(text):
 def _title(body, fallback):
     match = re.search(r'^#\s+(?:\[[ xX]\]\s*)?(.+?)\s*#*\s*$', _visible_markdown(body), re.M)
     return match[1] if match else fallback
+
+
+def _mail_title(raw_title, body, fallback):
+    candidate = str(raw_title or '').strip()
+    if candidate and candidate != '(no title)':
+        return candidate
+    cleaned = re.sub(r'^\s*#\s+\(no title\)\s*(?:\r?\n)+', '', _visible_markdown(body))
+    for match in re.finditer(r'^#{1,3}\s+(.+?)\s*#*\s*$', cleaned, re.M):
+        heading = match[1].strip()
+        if heading and heading != '(no title)':
+            return heading
+    from . import document_metadata
+    for line in cleaned.splitlines():
+        line = line.strip()
+        if line and not line.startswith(('---', '{', '[')):
+            summary = document_metadata.plain(line, 60)
+            if summary:
+                return summary
+    return fallback
 
 
 def _visible_markdown(body):
@@ -226,12 +247,25 @@ def context_catalog(root):
     for source in teams['sources']:
         entries.extend({**e, 'body': e['body'][:12000], 'body_truncated': len(e['body']) > 12000}
                        for e in source['entries'])
-    for message in islice(mail.iter_messages(root, 'human'), 200):
+    mail_messages = list(islice(mail.iter_messages(root, 'human'), 200))
+    thread_labels = {}
+    for message in mail_messages:
+        meta = message['meta']
+        raw_thread = str(meta.get('thread_id') or 'Mail')
+        msg_title = _mail_title(message.get('title'), message.get('body', ''), message['path'].stem)
+        if raw_thread not in thread_labels:
+            if re.match(r'^(?:thr|legacy)_[0-9A-Za-z_]+$', raw_thread):
+                thread_labels[raw_thread] = msg_title[:36] if msg_title else '交接会话'
+            else:
+                thread_labels[raw_thread] = raw_thread
+    for message in mail_messages:
         meta = message['meta']
         identifier = 'mail:' + str(meta['message_id'])
         body = message.get('body', '')
-        entries.append({'id': identifier, 'type': 'mail', 'family': 'mail', 'title': message['title'],
-            'group': str(meta.get('thread_id') or 'Mail'), 'path': message['path'].relative_to(root).as_posix(),
+        raw_thread = str(meta.get('thread_id') or 'Mail')
+        msg_title = _mail_title(message.get('title'), body, message['path'].stem)
+        entries.append({'id': identifier, 'type': 'mail', 'family': 'mail', 'title': msg_title,
+            'group': thread_labels.get(raw_thread, raw_thread), 'path': message['path'].relative_to(root).as_posix(),
             'body': body[:12000], 'body_truncated': len(body) > 12000,
             'metadata': {**{key:str(meta.get(key,'')) for key in ('from','to','thread_id','reply_to','record_kind')},
                          **{key:str(value) for key,value in message.get('state',{}).items()}}})
@@ -264,6 +298,7 @@ def _references(root, path, meta, body, wiki_index):
         options += [local, local + '.md']
         if token in wiki_index and len(wiki_index[token]) == 1:
             options.append(wiki_index[token][0])
+        options.append('drafts/' + token.removesuffix('.md') + '.md')
         for candidate in options:
             try:
                 target = _path(root, candidate)
@@ -535,7 +570,7 @@ def save_settings(root, request):
         current = settings(root)
         if current['sha256'] != request.get('expected_sha256'):
             raise ValueError('Settings changed; reload before saving')
-        data = yaml.safe_load(path.read_text()) if path.exists() else {}
+        data = yaml.safe_load(path.read_text(encoding='utf-8')) if path.exists() else {}
         if not isinstance(data or {}, dict):
             raise ValueError('Recall settings must be a mapping')
         data = data or {}
@@ -564,8 +599,12 @@ def activity(root,date):
             queried.update(hit.get('source_path') for hit in row.get('hits',[]) if hit.get('source_path'))
     base=tasks._inside(root,'records/evaluation/use-events')
     for p in base.glob('*.json'):
-        row=json.loads(tasks._inside(root,p.relative_to(root).as_posix()).read_text())
-        if on_day(row.get('at')):used.append(row['slug'])
+        try:
+            row=json.loads(tasks._inside(root,p.relative_to(root).as_posix()).read_text(encoding='utf-8'))
+        except (OSError, ValueError, UnicodeError):
+            continue
+        if isinstance(row, dict) and isinstance(row.get('slug'), str) and on_day(row.get('at')):
+            used.append(row['slug'])
     return {'date':date,'queried_paths':sorted(queried),'used_slugs':used,
             'edited_paths':sorted({e['path'] for e in studio_history.events(root,date)}),
             'meaning':'Dated observed activity only; query is not adoption; historical counters have no date'}

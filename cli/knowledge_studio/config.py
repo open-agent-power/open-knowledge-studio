@@ -59,7 +59,7 @@ def load_config() -> dict[str, Any]:
     if not path.exists():
         return dict(DEFAULT_CONFIG)
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except json.JSONDecodeError as e:
         raise ValueError(
@@ -77,10 +77,13 @@ def save_config(config: dict[str, Any]) -> None:
     import tempfile
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, 0o600)
         os.replace(tmp, path)
         # Directory fsync persists the rename itself; without it a crash can
         # leave the file missing even though its contents reached the disk.

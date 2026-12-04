@@ -140,8 +140,26 @@ def ingest(
 
     try:
         # ── pre-flight: check capability before running the connector ──
-        needed = extractor_capability(route_plan(source)["extractor"])
-        if needed and not _capability_already_installed(needed):
+        plan = route_plan(source)
+        needed = extractor_capability(plan["extractor"])
+        cap_installed = _capability_already_installed(needed) if needed else True
+        local_candidate = Path(source).expanduser()
+        if (
+            needed == "document"
+            and not cap_installed
+            and local_candidate.is_file()
+            and local_candidate.suffix.lower() in {".md", ".txt", ".csv"}
+        ):
+            # Zero-dependency fast path for plain UTF-8 text/Markdown/CSV files.
+            from knowledge_studio.ingest_prepare import prepare_ingest
+            from knowledge_studio.raw_commit import raw_commit as _raw_commit
+
+            prep = prepare_ingest(str(local_candidate.resolve()))
+            committed = _raw_commit(Path(prep["manifest_dir"]))
+            _emit_json(committed)
+            print(t("ingest_done_hint"), file=sys.stderr)
+            raise typer.Exit(0)
+        if needed and not cap_installed:
             env = _extractor_env_for(needed)
             console.print(Panel.fit(
                 f"[bold yellow]{t('capability_missing', name=needed)}[/bold yellow]\n\n"

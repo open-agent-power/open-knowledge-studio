@@ -237,15 +237,38 @@ def _replace_snapshot(source, target) -> None:
             time.sleep(0.01)
 
 
+def _default_file_mode() -> int:
+    """Resolve default file mode (0o666 & ~umask) without mutating global umask."""
+    if os.name != "nt":
+        try:
+            with open("/proc/self/status", encoding="ascii", errors="ignore") as f:
+                for line in f:
+                    if line.startswith("Umask:"):
+                        return 0o666 & ~int(line.split()[1], 8)
+        except (OSError, ValueError, IndexError):
+            pass
+    return 0o644
+
+
 def _atomic_write(path: Path, content: str | bytes) -> None:
     """Write a snapshot with fsync + atomic replace + directory fsync."""
+    import stat as _stat
     path.parent.mkdir(parents=True, exist_ok=True)
+    existing_mode: int | None = None
+    if os.name != "nt":
+        try:
+            existing_mode = _stat.S_IMODE(path.stat().st_mode)
+        except OSError:
+            existing_mode = None
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp", prefix=path.stem)
     try:
         with os.fdopen(fd, "wb" if isinstance(content, bytes) else "w", **({} if isinstance(content, bytes) else {"encoding": "utf-8", "newline": ""})) as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, existing_mode if existing_mode is not None else _default_file_mode())
         _replace_snapshot(tmp, str(path))
         try:
             dir_fd = os.open(str(path.parent), os.O_RDONLY)
@@ -1049,6 +1072,13 @@ def _promote_draft(
     from knowledge_studio.knowledge_policy import is_source_material, validate_classification
     if is_source_material(meta):
         raise ValueError("Source material cannot be promoted directly. Distill a separate Candidate with source references, then review it; candidate retained.")
+    if area is None and not meta.get("draft_area") and meta.get("area"):
+        suggested_type = wiki_type or meta.get("draft_type") or meta.get("type") or "concept"
+        raise ValueError(
+            f"Knowledge domain requires draft_area (found legacy 'area: {meta['area']}'). "
+            f"Confirm explicitly with `oks drafts promote {slug} --area {meta['area']} --type {suggested_type}` "
+            f"or rename frontmatter to draft_area/draft_type; candidate retained."
+        )
     final_area, final_type = validate_classification(
         area if area is not None else meta.get("draft_area"),
         wiki_type if wiki_type is not None else meta.get("draft_type"),

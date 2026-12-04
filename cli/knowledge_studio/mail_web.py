@@ -577,6 +577,7 @@ _MD_INLINE_CODE = re.compile(r"`([^`]+)`")
 _MD_BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _MD_EM = re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])")
 _MD_LINK = re.compile(r"!?\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_MD_WIKILINK = re.compile(r"(?<!\\)\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]")
 _MD_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 _MD_UL = re.compile(r"^[-*+]\s+(.*)$")
 _MD_OL = re.compile(r"^\d+[.)]\s+(.*)$")
@@ -604,6 +605,7 @@ def _md_inline(escaped: str) -> str:
     escaped = _MD_INLINE_CODE.sub(keep, escaped)
     escaped = _MD_BOLD.sub(r"<strong>\1</strong>", escaped)
     escaped = _MD_EM.sub(r"<em>\1</em>", escaped)
+    escaped = _MD_WIKILINK.sub(lambda m: f'<span class="md-ref" title="{m.group(1).strip()}">{(m.group(2) or m.group(1)).strip()}</span>', escaped)
     escaped = _MD_LINK.sub(_md_link, escaped)
     for index, code in enumerate(stash):
         escaped = escaped.replace(f"\x00{index}\x00", f"<code>{code}</code>")
@@ -952,7 +954,8 @@ class Handler(BaseHTTPRequestHandler):
                         result, meta, body, offset = studio._read_document(self.kb_root, relative)
                         result['outline'] = studio._outline(body, offset)
                         result['body'] = body
-                        result['body_html'] = mail_media.render_body(self.kb_root, result['path'], meta, body, md_to_html)
+                        render_source = re.sub(r'^\s*#\s+\(no title\)\s*(?:\r?\n)+', '', body) if result.get('kind') == 'mail' else body
+                        result['body_html'] = mail_media.render_body(self.kb_root, result['path'], meta, render_source, md_to_html)
                 elif route == '/api/studio/workflow':
                     from .studio_workflow import workflow
                     result = workflow(self.kb_root, query.get('path', [''])[0])

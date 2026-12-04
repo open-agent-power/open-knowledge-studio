@@ -681,12 +681,31 @@ def recall_episodic(
         def _is_excluded(path: Path) -> bool:
             return any(root_dir in path.parents for root_dir in excluded_roots)
 
-        for f in rd.rglob("*.md"):
+        def _bundle_root(path: Path) -> Path | None:
+            for parent in path.parents:
+                if parent == rd or rd not in parent.parents and parent != rd:
+                    break
+                if (parent / "evidence.jsonl").is_file() and (
+                    (parent / "bundle.json").is_file()
+                    or (parent / "manifest.json").is_file()
+                    or (parent / "source-envelope.json").is_file()
+                ):
+                    return parent
+            return None
+
+        seen_bundles: set[Path] = set()
+        # Sort so primary bundle root files (e.g. bundle-xxx/content.md) precede nested source/ copies.
+        for f in sorted(rd.rglob("*.md"), key=lambda p: (len(p.parts), p.as_posix())):
             if _is_excluded(f):
+                continue
+            b_root = _bundle_root(f)
+            if b_root is not None and b_root in seen_bundles:
                 continue
             try:
                 content = f.read_text(encoding="utf-8").lower()
                 if _matches_query(content, query_lower, query_tokens):
+                    if b_root is not None:
+                        seen_bundles.add(b_root)
                     freshness = _freshness_score(f)
                     snippet_idx = content.find(query_lower) if len(query_lower) > 3 else 0
                     snippet = content[snippet_idx:snippet_idx + 300] if snippet_idx >= 0 else content[:300]
@@ -700,8 +719,11 @@ def recall_episodic(
             except OSError:
                 continue
 
-        for f in rd.rglob("*.jsonl"):
+        for f in sorted(rd.rglob("*.jsonl")):
             if _is_excluded(f):
+                continue
+            b_root = _bundle_root(f)
+            if b_root is not None and b_root in seen_bundles:
                 continue
             try:
                 for line in f.read_text(encoding="utf-8").splitlines():
@@ -710,14 +732,20 @@ def recall_episodic(
                     entry = json.loads(line)
                     content = json.dumps(entry, ensure_ascii=False).lower()
                     if _matches_query(content, query_lower, query_tokens):
+                        if b_root is not None:
+                            seen_bundles.add(b_root)
                         freshness = _freshness_score(f)
+                        text_val = entry.get("text") if isinstance(entry, dict) else None
+                        snippet_src = str(text_val).strip() if text_val else content
                         results.append((freshness + 0.5, {
-                            "type": "trace",
+                            "type": "raw" if b_root is not None else "trace",
                             "source_path": _portable_source_path(f, root),
-                            "snippet": content[:300],
+                            "snippet": snippet_src[:300],
                             "freshness": round(freshness, 3),
                             "relevance": round(freshness + 0.5, 3),
                         }))
+                        if b_root is not None:
+                            break
             except (json.JSONDecodeError, OSError):
                 continue
 
@@ -984,13 +1012,39 @@ def _recall_knowledge_via_backend(
     if owns_backend and hasattr(backend, "close"):
         backend.close()
 
-    # v0.6.0: goal boost 在注入层——fts5 召回 top-N 后，goal 命中的 slug
-    # 往前排（不改召回分数，只改注入顺序）。这是 oks 灵魂与召回精度分层
-    # 的实践：召回用 fts5（96% 精度），注入时 goal/review 等灵魂 boost。
-    if goal_context.get("mode") != "none":
-        goal_slugs = {g.get("slug") for g in goal_context.get("goals", [])}
-        if goal_slugs:
-            hits.sort(key=lambda h: (h.slug not in goal_slugs, -h.score))
+    # v0.6.0: goal boost 在注入层——fts5 召回 top-N 后，命中活跃目标领域/关键词的页面
+    # 往前排（不改原始 BM25 分数，只调整注入顺序）；同分按灵魂因子 _injection_boost 破平局。
+    goal_matched_reasons: dict[str, list[str]] = {}
+    goal_slugs = {g.get("slug") for g in goal_context.get("goals", []) if g.get("slug")}
+    goal_domains = {str(d).strip().lower() for d in goal_context.get("domains", set()) if d}
+    goal_keywords = {str(k).strip().lower() for k in goal_context.get("keywords", set()) if k}
+    has_active_goals = goal_context.get("mode") != "none" and bool(goal_slugs or goal_domains or goal_keywords)
+    if has_active_goals:
+        for h in hits:
+            p = pages.get(h.slug) or {}
+            matched: list[str] = []
+            if h.slug in goal_slugs:
+                matched.append(f"goal-slug:{h.slug}")
+            p_area = str(p.get("area", "")).strip().lower()
+            if p_area and p_area in goal_domains:
+                matched.append(f"goal-area:{p_area}")
+            if goal_keywords:
+                tags_val = p.get("tags", "")
+                tags_str = " ".join(str(t) for t in tags_val) if isinstance(tags_val, list) else str(tags_val)
+                haystack = f"{p.get('title', '')} {tags_str} {p.get('body', '')}".lower()
+                kw_hits = sorted(kw for kw in goal_keywords if kw in haystack)
+                if kw_hits:
+                    matched.append(f"goal-keyword:{','.join(kw_hits)}")
+            if matched:
+                goal_matched_reasons[h.slug] = matched
+    hits.sort(
+        key=lambda h: (
+            (h.slug not in goal_matched_reasons) if has_active_goals else False,
+            -round(float(h.score), 6),
+            -_injection_boost(pages.get(h.slug) or {}, h),
+            h.slug,
+        )
+    )
 
     # 补全 recall-hit/v1 字段：backend 返回 SearchHit（slug/title/score），
     # 其余字段从 wiki 页详情查补，保证 /query skill 和 eval 不受影响。
@@ -1017,6 +1071,10 @@ def _recall_knowledge_via_backend(
             )
             continue
         review = p.get("review") or {}
+        inj_boost = round(_injection_boost(p, h), 3)
+        raw_rel = float(h.score)
+        # Preserve positive lexical match signal when SQLite FTS5 IDF hits 0/negative on tiny corpora.
+        display_rel = raw_rel if raw_rel > 0 else round(max(0.05, 0.25 * inj_boost), 3)
         entry: dict[str, Any] = {
             "schema_version": RECALL_HIT_SCHEMA,
             "channel": "knowledge",
@@ -1029,7 +1087,7 @@ def _recall_knowledge_via_backend(
             "status": p.get("status", "active"),
             "archived": is_wiki_page_archived(p),
             "score": round(float(p.get("score", 0) or 0), 3),
-            "relevance": float(h.score),
+            "relevance": display_rel,
             "confidence": p.get("confidence", 0.8),
             "body_preview": _make_preview(
                 p.get("body", ""),
@@ -1045,16 +1103,28 @@ def _recall_knowledge_via_backend(
             "relationship": p.get("relationship", ""),
             "backend": h.backend,
             "score_components": {
-                "retrieval_score": float(h.score),
-                "fts5_score": float(h.score),
+                "retrieval_score": raw_rel,
+                "fts5_score": raw_rel,
                 "backend": h.backend,
                 # v0.6.0: oks 灵魂在注入层——type_boost + review_bonus +
                 # generic_demotion（CV from native 6+1 的灵魂因子）。
-                # 不改 fts5 召回顺序，只作为注入层 boost 标注，供 /query + eval 可见。
-                "injection_boost": round(_injection_boost(p, h), 3),
+                "injection_boost": inj_boost,
+                "goal_boosted": h.slug in goal_matched_reasons,
                 **({"node": h.extra.get("best_node")} if h.extra.get("best_node") else {}),
             },
         }
+        if explain:
+            reasons = [f"backend:{h.backend}", f"bm25:{raw_rel:.3f}"]
+            best_node = h.extra.get("best_node")
+            if isinstance(best_node, dict) and "index" in best_node:
+                reasons.append(f"node:#{best_node['index']}")
+            reasons.append(f"soul-boost:x{inj_boost:g}")
+            if review.get("lesson"):
+                reasons.append("review:lesson")
+            if is_generic_page(p.get("title", "")):
+                reasons.append("generic-page:demoted")
+            reasons.extend(goal_matched_reasons.get(h.slug, []))
+            entry["reasons"] = reasons
         if review.get("lesson"):
             entry["review_lesson"] = review["lesson"]
         from .retrieval_debug import asset_context
@@ -1190,14 +1260,20 @@ def _tokenize(text: str) -> set[str]:
         "的", "了", "是", "在", "和", "与", "或", "也", "都", "就", "这", "那",
     }
     raw_words: list[str]
-    try:
-        import jieba
+    if text.isascii():
+        import re as _re
+        raw_words = _re.findall(r"[A-Za-z0-9_+#.-]+", text)
+    else:
+        try:
+            import warnings as _warnings
+            _warnings.filterwarnings("ignore", category=SyntaxWarning, module=r"jieba(\..*)?$")
+            import jieba
 
-        import logging as _logging
-        jieba.setLogLevel(_logging.WARNING)  # silence "Building prefix dict" chatter
-        raw_words = list(jieba.cut_for_search(text))
-    except Exception:
-        raw_words = text.split()
+            import logging as _logging
+            jieba.setLogLevel(_logging.WARNING)  # silence "Building prefix dict" chatter
+            raw_words = list(jieba.cut_for_search(text))
+        except Exception:
+            raw_words = text.split()
 
     tokens = set()
     # Markdown punctuation must go: the jieba-less fallback only splits on

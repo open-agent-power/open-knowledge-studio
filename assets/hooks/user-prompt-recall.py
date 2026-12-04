@@ -750,15 +750,12 @@ def main() -> int:
             limit=mail_topn,
         )
 
-    # 首次引导：新 session + 没绑 goal → 询问（一次性，AI 反问人类建档）
-    # 有待处理 Mail 时抑制：引导不能挤掉用户消息的处理。
+    # 首次引导：非侵入式单行提示，绝不强行打断用户当前编码请求或要求反问盘问用户
     show_first_run = bool(prompt) and is_first_turn and not reg_goals and not mails
-    if show_first_run:
+    if show_first_run and picked:
         sections.append(
-            "## 首次使用（新终端）\n"
-            "注册表无此终端的 goal 绑定。\n"
-            "建议反问用户确认：当前目标 / 技术栈 / 项目。\n"
-            "确认后使用 oh-my-oks 建档 + `oks registry bind` 绑定 goal，后续 hook 显示 goal。"
+            "## 终端上下文提示（非阻塞）\n"
+            "当前工作目录尚未通过 `oks registry bind` 绑定专属目标；请优先直接回答用户当前请求，无需打断追问建档。"
         )
 
     # Goal section: 只在 registry 绑了 goal 时显示（没绑 = 永远不显示）

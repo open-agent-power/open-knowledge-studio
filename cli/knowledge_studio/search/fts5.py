@@ -334,7 +334,7 @@ class FTS5Backend:
             if isinstance(tags, list):
                 tags = " ".join(str(t) for t in tags)
 
-            front, md_body, code = _parse_md(f"{title}\n\n{body}")
+            front, md_body, code = _parse_md(body)
             abstract = _extract_abstract(md_body, page.get("abstract"))
             capability = " ".join(str(page.get(k) or "") for k in
                                   ("skill_id", "skill_description", "skill_category")) if page.get("artifact_kind") == "skill" else ""
@@ -422,7 +422,7 @@ class FTS5Backend:
         wiki_dir = os.path.join(root or ".", "wiki")
         if not os.path.isdir(wiki_dir):
             return hashlib.md5().hexdigest()
-        h = hashlib.md5()
+        h = hashlib.md5(b"abstract-v2\n")
         for dirpath, _, filenames in os.walk(wiki_dir):
             for fn in sorted(filenames):
                 if not fn.endswith(".md"):

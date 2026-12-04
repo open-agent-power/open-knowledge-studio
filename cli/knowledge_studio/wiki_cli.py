@@ -110,12 +110,20 @@ def wiki_create(
     page_type: str = typer.Option("concept", "--type", help="concept/strategy/anti-pattern"),
     area: str = typer.Option(..., "--area", help="Canonical domain ID; see oks wiki domains"),
     importance: float = typer.Option(0.5, "--importance", help="0.0-1.0"),
-    content: str = typer.Option("", "--content", help="Page body (or pipe via stdin)"),
+    content: str = typer.Option("", "--content", "--body", help="Page body (or pipe via stdin)"),
+    tag: list[str] = typer.Option([], "--tag", help="Tag value (repeatable)"),
+    tags: str = typer.Option("", "--tags", help="Comma-separated tags"),
 ):
     """Create a new wiki page."""
     import sys
     if not content and not sys.stdin.isatty():
         content = sys.stdin.read()
+
+    merged_tags: list[str] = []
+    for item in [*tag, *(t.strip() for t in tags.split(",") if t.strip())]:
+        cleaned = item.strip()
+        if cleaned and cleaned not in merged_tags:
+            merged_tags.append(cleaned)
 
     from knowledge_studio.knowledge_policy import validate_classification
     try:
@@ -126,10 +134,11 @@ def wiki_create(
             wiki_type=wiki_type,
             area=area,
             importance=importance,
+            tags=merged_tags or None,
             enforce_classification=True,
         )
     except ValueError as e:
-        console.print(f"[red]{e}[/red]")
+        console.print(f"[red]{str(e).removesuffix('; candidate retained.')}[/red]")
         raise typer.Exit(1)
     console.print(f"[green]Created:[/green] {path}")
 

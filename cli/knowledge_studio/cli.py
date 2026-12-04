@@ -463,7 +463,8 @@ def status():
         f"cold={digest['tiers']['cold']} evictable={digest['tiers']['evictable']}\n"
         f"Quality avg: {digest['quality_avg']}/100  "
         f"Pinned: {digest['pinned']}\n"
-        f"Types: {', '.join(f'{k}={v}' for k, v in digest['types'].items())}",
+        f"Types: {', '.join(f'{k}={v}' for k, v in digest['types'].items())}"
+        f"{uninit_note}",
         border_style="cyan",
     ))
 
