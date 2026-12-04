@@ -70,5 +70,14 @@ class FusionBackend:
         fts5_hits.sort(key=lambda h: -h.score)
         return fts5_hits[:limit]
 
+    def close(self) -> None:
+        self._fts5.close()
+
+    def __enter__(self) -> FusionBackend:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
 
 __all__ = ["FusionBackend"]

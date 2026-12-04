@@ -242,28 +242,9 @@ def set_recall_yaml_param(kb_root: Path, location: tuple[str | None, str], value
         data[field] = v
     else:
         data.setdefault(section, {})[field] = v
-    ypath.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(ypath.parent), suffix=".yaml")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            _yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, ypath)
-        # Persist the directory entry as well as the file contents. Some
-        # platforms do not support opening a directory for fsync; the rename
-        # remains atomic and the best-effort sync is intentionally portable.
-        try:
-            dir_fd = os.open(str(ypath.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    from .store import _atomic_write
+
+    _atomic_write(ypath, _yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
 
 # A2 requires every injected item to carry a source label. Episodic hits used to
 # arrive unlabelled, and raw/ is the one channel that holds third-party text an
@@ -981,36 +962,41 @@ def _recall_knowledge_via_backend(
 
     # Corpus policy counts are distinct from query matches returned by the index.
     from types import SimpleNamespace
-    for slug in pages:
-        _eligible_hit(SimpleNamespace(slug=slug, backend=search_backend))
-    diagnostics["corpus_excluded"] = {reason: len(slugs) for reason, slugs in diagnostics["filtered"].items()}
-    diagnostics["filtered"] = {}
-    hits = _search_admitted(backend)
+    try:
+        for slug in pages:
+            _eligible_hit(SimpleNamespace(slug=slug, backend=search_backend))
+        diagnostics["corpus_excluded"] = {reason: len(slugs) for reason, slugs in diagnostics["filtered"].items()}
+        diagnostics["filtered"] = {}
+        hits = _search_admitted(backend)
 
-    # v0.6.3: embedding fallback — fts5/native 召回空或明显不足时，
-    # 且 embedding_fallback 开启 + embedding connector 可用，切语义召回补充。
-    # 默认关闭（embedding 慢 ~18s/50query，一般场景不需要）。
-    # 触发条件：hits 空 或 召回数 < limit/2（明显召回不足）。
-    if (
-        len(hits) < max(1, (limit + 1) // 2)
-        and strategy == "knowledge"
-        and search_backend != "embedding"
-        and params.get("embedding_fallback", False)
-    ):
-        try:
-            emb_backend = get_backend("embedding", root=repo_root())
-            emb_hits = _search_admitted(emb_backend)
-            hits = emb_hits or hits  # embedding 补充；空则保留原 fts5 结果
-        except Exception as exc:
-            diagnostics["fallback_error"] = type(exc).__name__
+        # v0.6.3: embedding fallback — fts5/native 召回空或明显不足时，
+        # 且 embedding_fallback 开启 + embedding connector 可用，切语义召回补充。
+        # 默认关闭（embedding 慢 ~18s/50query，一般场景不需要）。
+        # 触发条件：hits 空 或 召回数 < limit/2（明显召回不足）。
+        if (
+            len(hits) < max(1, (limit + 1) // 2)
+            and strategy == "knowledge"
+            and search_backend != "embedding"
+            and params.get("embedding_fallback", False)
+        ):
+            emb_backend = None
+            try:
+                emb_backend = get_backend("embedding", root=repo_root())
+                emb_hits = _search_admitted(emb_backend)
+                hits = emb_hits or hits  # embedding 补充；空则保留原 fts5 结果
+            except Exception as exc:
+                diagnostics["fallback_error"] = type(exc).__name__
+            finally:
+                if emb_backend is not None and hasattr(emb_backend, "close"):
+                    emb_backend.close()
 
-
-    diagnostics["actual_backends"] = sorted({h.backend for h in hits}) or [getattr(backend, "actual_backend", search_backend)]
-    diagnostics["filtered"] = {reason: len(slugs) for reason, slugs in diagnostics["filtered"].items()}
-    if "like" in diagnostics["actual_backends"]:
-        diagnostics["fallback_reason"] = "sqlite_fts5_unavailable"
-    if owns_backend and hasattr(backend, "close"):
-        backend.close()
+        diagnostics["actual_backends"] = sorted({h.backend for h in hits}) or [getattr(backend, "actual_backend", search_backend)]
+        diagnostics["filtered"] = {reason: len(slugs) for reason, slugs in diagnostics["filtered"].items()}
+        if "like" in diagnostics["actual_backends"]:
+            diagnostics["fallback_reason"] = "sqlite_fts5_unavailable"
+    finally:
+        if owns_backend and hasattr(backend, "close"):
+            backend.close()
 
     # v0.6.0: goal boost 在注入层——fts5 召回 top-N 后，命中活跃目标领域/关键词的页面
     # 往前排（不改原始 BM25 分数，只调整注入顺序）；同分按灵魂因子 _injection_boost 破平局。

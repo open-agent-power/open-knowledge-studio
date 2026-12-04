@@ -90,7 +90,7 @@ def create_run_workspace(source: str) -> dict[str, Any]:
     This function does NOT call any AI API or select any provider.
     """
     run_id = f"run-{uuid.uuid4().hex[:12]}"
-    knowledge_root = Path(_os.environ.get("OKS_ROOT", repo_root()))
+    knowledge_root = repo_root()
     runs_dir = knowledge_root / ".oks" / "runs" / run_id
     workspace_dir = runs_dir / "work"
     try:
@@ -656,25 +656,11 @@ def _assemble_bundle(
 
     final_output = output.expanduser().resolve()
 
-    # ── Atomic write helper ──
+    # ── Atomic write helper (delegates to store._atomic_write for A5 + mode preservation) ──
     def _atomic_write(path: Path, payload: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle, tmp = _tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-        try:
-            with _os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-                stream.write(payload)
-                stream.flush()
-                _os.fsync(stream.fileno())
-            _replace_snapshot(tmp, str(path))
-            try:
-                fd = _os.open(str(path.parent), _os.O_RDONLY)
-                _os.fsync(fd)
-                _os.close(fd)
-            except OSError:
-                pass
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        from knowledge_studio.store import _atomic_write as _store_atomic_write
+
+        _store_atomic_write(path, payload.replace("\r\n", "\n"))
 
     # ── Stage in a temp directory for atomic commit ──
     # Write everything to staging first; only promote to final_output

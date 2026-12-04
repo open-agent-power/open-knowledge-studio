@@ -78,14 +78,32 @@ def _ensure_windows_lock_file(lock_path: Path) -> None:
             seed.flush()
 
 
+def _default_mode() -> int:
+    if os.name != "nt":
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            with open("/proc/self/status", encoding="ascii", errors="ignore") as status:
+                for line in status:
+                    if line.startswith("Umask:"):
+                        return 0o666 & ~int(line.split()[1], 8)
+    return 0o644
+
+
 def atomic_write_text(path: Path, content: str) -> None:
+    import stat as _stat
     path.parent.mkdir(parents=True, exist_ok=True)
+    existing_mode: int | None = None
+    if os.name != "nt":
+        with contextlib.suppress(OSError):
+            existing_mode = _stat.S_IMODE(path.stat().st_mode)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp", prefix=path.stem)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, existing_mode if existing_mode is not None else _default_mode())
         os.replace(tmp, str(path))
         with contextlib.suppress(OSError):
             directory = os.open(str(path.parent), os.O_RDONLY)

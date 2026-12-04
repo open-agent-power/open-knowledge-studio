@@ -177,7 +177,8 @@ class FTS5Backend:
             # Create only the local derived-state directory before opening it.
             os.makedirs(os.path.dirname(os.path.abspath(self._db_path)), exist_ok=True)
         self._weights = {**_DEFAULT_WEIGHTS, **(weights or {})}
-        self._conn = sqlite3.connect(self._db_path)
+        self._conn = sqlite3.connect(self._db_path, timeout=5.0)
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._use_fts5 = _check_fts5()
@@ -615,6 +616,12 @@ class FTS5Backend:
             self._conn.close()
         except Exception:
             pass
+
+    def __enter__(self) -> FTS5Backend:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
 
     def __del__(self):
         try:

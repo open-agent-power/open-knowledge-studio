@@ -300,9 +300,9 @@ def wiki_export(
         out_meta["type"] = wtype
         out_meta["concept-id"] = f"{wtype}/{slug}"
         out_dir = output / wtype
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / f"{slug}.md").write_text(
-            frontmatter.dumps(frontmatter.Post(body, **out_meta))
+        store._atomic_write(
+            out_dir / f"{slug}.md",
+            frontmatter.dumps(frontmatter.Post(body, **out_meta)),
         )
         by_type.setdefault(wtype, []).append(slug)
         n += 1
@@ -311,8 +311,9 @@ def wiki_export(
         return
     # Per-type index.md (OKF reserved file)
     for wtype, slugs in by_type.items():
-        (output / wtype / "index.md").write_text(
-            f"# {wtype}\n\n" + "\n".join(f"- [{s}](./{s})" for s in slugs) + "\n"
+        store._atomic_write(
+            output / wtype / "index.md",
+            f"# {wtype}\n\n" + "\n".join(f"- [{s}](./{s})" for s in slugs) + "\n",
         )
     # Top-level index.md + log.md (OKF reserved files)
     lines = [f"# Exported Wiki ({fmt})", "", f"{n} pages exported from `wiki/`.", ""]
@@ -320,9 +321,10 @@ def wiki_export(
         lines.append(f"## {wtype} ({len(slugs)})")
         lines += [f"- [{s}](./{wtype}/{s})" for s in slugs]
         lines.append("")
-    (output / "index.md").write_text("\n".join(lines))
-    (output / "log.md").write_text(
-        "# Log\n\nOne-way snapshot export. See the source instance's git history for the full change log.\n"
+    store._atomic_write(output / "index.md", "\n".join(lines))
+    store._atomic_write(
+        output / "log.md",
+        "# Log\n\nOne-way snapshot export. See the source instance's git history for the full change log.\n",
     )
     console.print(
         f"[green]Exported {n} pages to {output}[/green] [dim](format={fmt}; "
