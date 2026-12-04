@@ -128,12 +128,10 @@ def _draft_wiki_proposals(pages: list[dict]) -> int:
     for item in pages:
         tags = item.get("tags", "")
         if isinstance(tags, list):
-            tags = " ".join(str(t) for t in tags)
-        first_tag = (
-            str(tags).split(",")[0].strip().split()[0]
-            if tags and str(tags).strip()
-            else ""
-        )
+            first_tag = next((str(t).strip() for t in tags if str(t).strip()), "")
+        else:
+            raw_first = str(tags).split(",")[0].strip() if tags and str(tags).strip() else ""
+            first_tag = raw_first.split()[0] if "," not in str(tags) and " " in raw_first else raw_first
         if first_tag and item["score"] > 0.5:
             groups[first_tag].append(item)
 
@@ -143,7 +141,7 @@ def _draft_wiki_proposals(pages: list[dict]) -> int:
         if len(items) < 3:
             continue
 
-        slug = tag.lower().replace(" ", "-")
+        slug = make_slug(tag, fallback="proposal")
         draft_path = dd / f"{slug}.md"
         if draft_path.exists():
             continue

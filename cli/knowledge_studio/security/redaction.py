@@ -56,16 +56,19 @@ def redact_mapping(
     obj: Any,
     *,
     extra_sensitive_keys: set[str] | None = None,
+    extra_sensitive_headers: set[str] | None = None,
     max_depth: int = 20,
 ) -> Any:
-    """Recursively redact sensitive keys in a dict/list structure.
+    """Recursively redact sensitive keys in a dict/list/tuple structure.
 
-    Walks nested dicts/lists and replaces values of any key whose name
-    matches SENSITIVE_KEYS (exact, case-sensitive match).
+    Walks nested dicts/lists/tuples and replaces values of any key whose name
+    matches SENSITIVE_KEYS (exact, case-sensitive match) or SENSITIVE_HEADERS /
+    extra_sensitive_headers (case-insensitive match).
 
     Args:
-        obj: A dict, list, or scalar value (typically a parsed JSON response).
+        obj: A dict, list, tuple, or scalar value (typically a parsed JSON response).
         extra_sensitive_keys: Additional key names to treat as sensitive.
+        extra_sensitive_headers: Additional header names (case-insensitive) to treat as sensitive.
         max_depth: Maximum nesting depth (safety limit).
 
     Returns:
@@ -74,13 +77,19 @@ def redact_mapping(
     sensitive = set(SENSITIVE_KEYS)
     if extra_sensitive_keys:
         sensitive |= extra_sensitive_keys
+    sensitive_headers = set(SENSITIVE_HEADERS)
+    if extra_sensitive_headers:
+        sensitive_headers |= {h.lower() for h in extra_sensitive_headers if isinstance(h, str)}
 
-    return _redact_mapping_impl(obj, frozenset(sensitive), max_depth, 0)
+    return _redact_mapping_impl(
+        obj, frozenset(sensitive), frozenset(sensitive_headers), max_depth, 0
+    )
 
 
 def _redact_mapping_impl(
     obj: Any,
     sensitive_keys: frozenset[str] | set[str],
+    sensitive_headers: frozenset[str] | set[str],
     max_depth: int,
     depth: int,
 ) -> Any:
@@ -94,40 +103,53 @@ def _redact_mapping_impl(
     if isinstance(obj, dict):
         result: dict[str, Any] = {}
         for k, v in obj.items():
-            if _is_redactable_key(k, sensitive_keys):
+            if _is_redactable_key(k, sensitive_keys, sensitive_headers):
                 # For container values under sensitive keys, recurse to redact
                 # inner fields (e.g. credentials.client_secret).
                 # For leaf values, replace wholesale.
-                if isinstance(v, (dict, list)):
-                    result[k] = _redact_mapping_impl(v, sensitive_keys, max_depth, depth + 1)
+                if isinstance(v, (dict, list, tuple)):
+                    result[k] = _redact_mapping_impl(
+                        v, sensitive_keys, sensitive_headers, max_depth, depth + 1
+                    )
                 else:
                     result[k] = REDACTED
             else:
-                result[k] = _redact_mapping_impl(v, sensitive_keys, max_depth, depth + 1)
+                result[k] = _redact_mapping_impl(
+                    v, sensitive_keys, sensitive_headers, max_depth, depth + 1
+                )
         return result
     elif isinstance(obj, list):
         return [
-            _redact_mapping_impl(item, sensitive_keys, max_depth, depth + 1)
+            _redact_mapping_impl(item, sensitive_keys, sensitive_headers, max_depth, depth + 1)
             for item in obj
         ]
+    elif isinstance(obj, tuple):
+        return tuple(
+            _redact_mapping_impl(item, sensitive_keys, sensitive_headers, max_depth, depth + 1)
+            for item in obj
+        )
     else:
-        # Tuples, sets, etc. — treat as leaf
         return obj
 
 
-def _is_redactable_key(key: str, extra_sensitive: frozenset[str] | set[str]) -> bool:
+def _is_redactable_key(
+    key: Any,
+    extra_sensitive: frozenset[str] | set[str],
+    sensitive_headers: frozenset[str] | set[str] = SENSITIVE_HEADERS,
+) -> bool:
     """Check if a dict key should be redacted.
 
     Checks both:
-      1. Exact case-sensitive match against SENSITIVE_KEYS
-      2. Case-insensitive match against SENSITIVE_HEADERS (for header echo in JSON)
-      3. Any extra_sensitive keys from the provider
+      1. Exact case-sensitive match against SENSITIVE_KEYS / extra_sensitive
+      2. Case-insensitive match against SENSITIVE_HEADERS / sensitive_headers
     """
+    if not isinstance(key, str):
+        return False
     if key in extra_sensitive:
         return True
     if key in SENSITIVE_KEYS:
         return True
-    if key.lower() in SENSITIVE_HEADERS:
+    if key.lower() in sensitive_headers:
         return True
     return False
 
@@ -149,7 +171,7 @@ def redact_text(
     Returns:
         Text with sensitive spans replaced.
     """
-    spans = find_sensitive_spans(text)
+    spans = find_sensitive_spans(text, extra_patterns=extra_patterns)
     if not spans:
         return text
 
@@ -202,7 +224,11 @@ def sanitize_remote_artifact(
         import json as _json
         try:
             parsed = _json.loads(text)
-            cleaned = redact_mapping(parsed, extra_sensitive_keys=extra_sensitive_keys)
+            cleaned = redact_mapping(
+                parsed,
+                extra_sensitive_keys=extra_sensitive_keys,
+                extra_sensitive_headers=extra_sensitive_headers,
+            )
             return _json.dumps(cleaned, ensure_ascii=False, indent=2).encode("utf-8")
         except _json.JSONDecodeError:
             pass  # Fall through to text redaction
