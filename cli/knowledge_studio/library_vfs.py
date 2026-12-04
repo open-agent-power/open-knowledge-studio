@@ -32,9 +32,11 @@ def request(root, uri, action, *, offset=0, limit=20000, depth=3, max_entries=10
                 "read_only": True, "repository": value["repository"], "revision": value["revision"],
                 "status": value["status"], "asset_kind": value.get("asset_kind"),
                 "source_sha256": value["source_sha256"]}
+    if action not in {"ls", "stat", "read", "tree", "overview", "find"}:
+        raise VfsError("INVALID_ARGUMENT", f"Unsupported VFS action: {action}")
     if action == "stat":
         return {"uri": canonical, "type": "file" if entry else "directory", "mount": "team",
-                "size": len(entry["body"].encode()) if entry else None, "modified_at": None,
+                "size": len(entry["body"].encode("utf-8")) if entry else None, "modified_at": None,
                 "read_only": True, **(item(current, entry) if entry else {})}
     if action == "read":
         if entry is None:
@@ -47,24 +49,33 @@ def request(root, uri, action, *, offset=0, limit=20000, depth=3, max_entries=10
                 "truncated": end < len(text), "next_offset": end if end < len(text) else None}
     if entry is not None:
         raise VfsError("NOT_DIRECTORY", "Choose a linked directory")
-    children = {**directories, **{parts:item(parts,e) for parts,e in documents.items()}}
-    rows = [value for parts,value in sorted(children.items())
-            if parts[:len(current)] == current and 0 < len(parts)-len(current) <= (depth if action == "tree" else 1)]
     if action == "find":
+        needle = query.casefold()
         matches = []
-        for parts,e in sorted(documents.items()):
+        for parts, e in sorted(documents.items()):
             if parts[:len(current)] != current:
                 continue
             path = "/".join(parts)
-            index = e["body"].casefold().find(query.casefold())
-            if query.casefold() in path.casefold() or index >= 0:
-                matches.append({**item(parts,e), "match": "path" if query.casefold() in path.casefold() else "content",
-                                "snippet": path if index < 0 else e["body"][max(0,index-80):index+120]})
-        return {"uri":canonical,"query":query,"matches":matches[:max_results],
-                "truncated":len(matches)>max_results,"skipped_count":0,"warnings":data["warnings"]}
+            if needle in path.casefold():
+                matches.append({**item(parts, e), "match": "path", "snippet": path[:200]})
+                continue
+            index = e["body"].casefold().find(needle)
+            if index >= 0:
+                start = max(0, index - 80)
+                matches.append({**item(parts, e), "match": "content",
+                                "snippet": e["body"][start : start + 200]})
+        return {"uri": canonical, "query": query, "matches": matches[:max_results],
+                "truncated": len(matches) > max_results, "skipped_count": 0, "warnings": data["warnings"]}
+    children = {**directories, **{parts: item(parts, e) for parts, e in documents.items()}}
+    rows = [value for parts, value in sorted(children.items())
+            if parts[:len(current)] == current and 0 < len(parts) - len(current) <= (depth if action == "tree" else 1)]
     if action == "overview":
-        return {"uri":canonical,"directories":[e for e in rows if e["type"]=="directory"],
-                "files":[e for e in rows if e["type"]=="file"],
-                "counts":{t:sum(e["type"]==t for e in rows) for t in ("directory","file","special")},"index_uri":None}
-    return {"uri":canonical,"entries":rows[:max_entries],"depth":depth,
-            "truncated":len(rows)>max_entries,"read_only":True,"warnings":data["warnings"]}
+        directories_list = [e for e in rows if e["type"] == "directory"]
+        files_list = [e for e in rows if e["type"] == "file"]
+        index_uri = next((e["uri"] for e in files_list if e["name"] == "INDEX.md"), None)
+        return {"uri": canonical, "directories": directories_list,
+                "files": files_list,
+                "counts": {t: sum(e["type"] == t for e in rows) for t in ("directory", "file", "special")},
+                "index_uri": index_uri}
+    return {"uri": canonical, "entries": rows[:max_entries], "depth": depth,
+            "truncated": len(rows) > max_entries, "read_only": True, "warnings": data["warnings"]}

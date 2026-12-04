@@ -595,12 +595,13 @@ class VfsService:
                 break
             matches.append(match)
 
-        if node.synthetic_root and self._has_libraries():
+        if node.synthetic_root and self._has_libraries() and not truncated:
             from .library_vfs import request
             remaining = max_results - len(matches)
             linked = request(self.resolver.root, "oks://team/", "find", query=query,
                              max_results=max(1, remaining))
-            matches.extend(linked["matches"][:remaining])
+            if remaining > 0:
+                matches.extend(linked["matches"][:remaining])
             truncated = truncated or linked["truncated"] or (remaining == 0 and bool(linked["matches"]))
 
         return {

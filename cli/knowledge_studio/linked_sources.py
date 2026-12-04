@@ -10,73 +10,28 @@ from datetime import datetime
 from functools import lru_cache
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
-import subprocess
 from urllib.parse import quote
 
 import yaml
 
 from . import store, tasks
-
-
-def _git(path, *args):
-    try:
-        return subprocess.check_output(
-            [
-                "git",
-                "--no-optional-locks",
-                "--no-replace-objects",
-                "-C",
-                str(path),
-                *args,
-            ],
-            stderr=subprocess.PIPE,
-            timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError(
-            "Linked repository is unavailable or revision cannot be read"
-        ) from exc
-
-
-def _relative(value):
-    if not isinstance(value, str):
-        raise ValueError("Expected a repository-relative path")
-    path = PurePosixPath(value)
-    if (
-        path.is_absolute()
-        or not path.parts
-        or any(p in {"..", ".git"} for p in path.parts)
-        or "\\" in value
-        or "\x00" in value
-    ):
-        raise ValueError("Unsafe linked path")
-    return path.as_posix()
-
-
-def _blob(path, revision, relative):
-    relative = _relative(relative)
-    record = _git(path, "ls-tree", "-z", revision, "--", relative)
-    if not record or len(record.rstrip(b"\0").split(b"\0")) != 1:
-        raise ValueError("Linked file is missing: " + relative)
-    header, name = record.rstrip(b"\0").split(b"\t")
-    mode, kind, oid = header.split()
-    if (
-        mode not in {b"100644", b"100755"}
-        or kind != b"blob"
-        or name.decode() != relative
-    ):
-        raise ValueError("Linked file must be a regular committed blob")
-    size = int(_git(path, "cat-file", "-s", oid.decode()))
-    if size > 2 * 1024 * 1024:
-        raise ValueError("Linked file exceeds 2 MiB")
-    return _git(path, "cat-file", "blob", oid.decode())
+from .linked_git import (
+    MAX_BLOB_BYTES,
+    _blob,
+    _blobs_by_oid,
+    _git,
+    _has_blob,
+    _relative,
+    _require_regular_blob,
+    _tree_entries,
+)
 
 
 def configuration(root):
     target = tasks._inside(root, "settings/sources.yaml")
-    value = yaml.safe_load(target.read_text()) if target.is_file() else {}
+    value = yaml.safe_load(target.read_text(encoding="utf-8")) if target.is_file() else {}
     if not isinstance(value or {}, dict):
         raise ValueError("Linked source configuration must be a mapping")
     rows = (value or {}).get("sources", [])
@@ -160,16 +115,17 @@ def snapshot(source, *, approved_only=False):
 @lru_cache(maxsize=32)
 def _snapshot(path, revision, repository, name, approved_only=False):
     from .library_snapshot import unified_snapshot
-    if _has_blob(path, revision, "settings/library.yaml") or _has_blob(path, revision, "records/catalog/knowledge.yaml"):
-        return unified_snapshot(path, revision, repository, name, approved_only=approved_only)
+    tree = _tree_entries(path, revision)
+    if "settings/library.yaml" in tree or "records/catalog/knowledge.yaml" in tree:
+        return unified_snapshot(
+            path, revision, repository, name, approved_only=approved_only, tree=tree
+        )
     # Ordinary OKS instances created by `oks team init` need no extra catalog.
-    if not _has_blob(path, revision, "catalog/knowledge.yaml"):
-        return unified_snapshot(path, revision, repository, name, approved_only=approved_only)
-    return _catalog_snapshot(path, revision, repository, name, approved_only)
-
-
-def _has_blob(path, revision, relative):
-    return bool(_git(path, "ls-tree", "-z", revision, "--", relative))
+    if "catalog/knowledge.yaml" not in tree:
+        return unified_snapshot(
+            path, revision, repository, name, approved_only=approved_only, tree=tree
+        )
+    return _catalog_snapshot(path, revision, repository, name, approved_only, tree=tree)
 
 
 def repository_at(path, revision="HEAD"):
@@ -180,8 +136,11 @@ def repository_at(path, revision="HEAD"):
             repository = data.get("repository") if isinstance(data, dict) else None
             if isinstance(repository, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
                 return repository
-    remote = _git(path, "config", "--get", "remote.origin.url").decode().strip()
-    match = re.fullmatch(r"(?:git@github.com:|https://github.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", remote)
+    remote = _git(path, "config", "--get", "remote.origin.url").decode("utf-8", errors="replace").strip()
+    match = re.fullmatch(
+        r"(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+        remote,
+    )
     if not match:
         raise ValueError("Linked knowledge library needs repository identity in settings/library.yaml or origin")
     return match[1]
@@ -212,8 +171,12 @@ def inspect_library(path, revision="HEAD"):
 
 def _catalog_snapshot(path, revision, repository, name, approved_only=False,
                       catalog_path="catalog/knowledge.yaml", source_path="sources/index.json",
-                      unified=False):
-    catalog = yaml.safe_load(_blob(path, revision, catalog_path))
+                      unified=False, *, tree=None):
+    tree = tree if tree is not None else _tree_entries(path, revision)
+    catalog_oid = _require_regular_blob(tree, catalog_path)
+    source_oid = _require_regular_blob(tree, source_path)
+    meta_blobs = _blobs_by_oid(path, [catalog_oid, source_oid])
+    catalog = yaml.safe_load(meta_blobs[catalog_oid])
     if (
         not isinstance(catalog, dict)
         or catalog.get("schema_version") != 1
@@ -223,18 +186,25 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
     rows = catalog.get("knowledge")
     if not isinstance(rows, list) or len(rows) > 2000:
         raise ValueError("Catalog must contain at most 2000 knowledge entries")
-    entries, seen = [], set()
-    base = f"https://github.com/{repository}/blob/{revision}/"
-    source_rows = json.loads(_blob(path, revision, source_path)).get(
-        "sources", []
-    )
+    source_doc = json.loads(meta_blobs[source_oid])
+    if not isinstance(source_doc, dict) or not isinstance(source_doc.get("sources", []), list):
+        raise ValueError("Invalid team source index")
+    source_rows = source_doc.get("sources", [])
+    if any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in source_rows):
+        raise ValueError("Invalid team source registration")
     evidence = {row["id"]: row for row in source_rows}
+
+    seen = set()
+    prepared = []
+    needed_oids = []
     for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid team knowledge entry")
         # Query workers are short-lived. Avoid opening every unreviewed document
         # when it cannot enter recall; the graph still loads the full catalog.
         if approved_only and row.get("status") != "approved":
             continue
-        identifier = row["id"]
+        identifier = row.get("id")
         if (
             not isinstance(identifier, str)
             or not re.fullmatch(r"[\w-]{1,100}", identifier)
@@ -242,15 +212,24 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
         ):
             raise ValueError("Invalid or duplicate team knowledge ID")
         seen.add(identifier)
-        relative = _relative(row["path"])
+        relative = _relative(row.get("path"))
         if not relative.startswith(("wiki/", "drafts/") if unified else ("knowledge/",)) or not relative.endswith(".md"):
             raise ValueError("Team knowledge must be Markdown under knowledge/")
-        body = _blob(path, revision, relative)
-        digest = hashlib.sha256(body).hexdigest()
-        status = row["status"]
+        status = row.get("status")
         if status not in {"candidate", "approved", "deprecated", "rejected"}:
             raise ValueError("Unsupported team review status")
+        title = row.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("Team knowledge entry needs a title")
+        topics = row.get("topics")
+        if topics is None:
+            topics = []
+        elif not isinstance(topics, list) or any(not isinstance(t, str) for t in topics):
+            raise ValueError("Invalid team knowledge topics")
+        body_oid = _require_regular_blob(tree, relative)
+        needed_oids.append(body_oid)
         approval = row.get("approval")
+        approval_oid = None
         if status == "approved":
             if (
                 not isinstance(approval, str)
@@ -258,9 +237,23 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
                 or not approval.endswith(".json")
             ):
                 raise ValueError("Approved knowledge needs a review record")
-            review = json.loads(_blob(path, revision, approval))
+            approval_oid = _require_regular_blob(tree, approval)
+            needed_oids.append(approval_oid)
+        elif status == "candidate" and approval is not None:
+            raise ValueError("Candidate cannot claim approval")
+        prepared.append((row, identifier, relative, status, title, topics, body_oid, approval, approval_oid))
+
+    blobs = _blobs_by_oid(path, needed_oids)
+    entries = []
+    base = f"https://github.com/{repository}/blob/{revision}/"
+    for row, identifier, relative, status, title, topics, body_oid, approval, approval_oid in prepared:
+        body = blobs[body_oid]
+        digest = hashlib.sha256(body).hexdigest()
+        if status == "approved":
+            review = json.loads(blobs[approval_oid])
             if (
-                review.get("decision") != "approved"
+                not isinstance(review, dict)
+                or review.get("decision") != "approved"
                 or review.get("id") != identifier
                 or review.get("body_sha256") != digest
             ):
@@ -276,9 +269,7 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
             if not review["decision_ref"].startswith("https://"):
                 if review["decision_ref"] == approval:
                     raise ValueError("Review cannot be its own evidence")
-                _blob(path, revision, review["decision_ref"])
-        elif status == "candidate" and approval is not None:
-            raise ValueError("Candidate cannot claim approval")
+                _require_regular_blob(tree, review["decision_ref"])
         source_id = row.get("source_id", identifier)
         if source_id not in evidence:
             raise ValueError("Knowledge is missing its source registration")
@@ -288,7 +279,7 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
             {
                 "id": f"team:{name}/{identifier}",
                 "slug": f"team:{name}/{identifier}",
-                "title": row["title"],
+                "title": title,
                 "type": "team",
                 "knowledge_type": row.get("type", "strategy"),
                 "asset_kind": "wiki" if status == "approved" else "drafts",
@@ -305,7 +296,7 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
                 "status": status,
                 "pending": status == "candidate",
                 "uses": 0,
-                "tags": row.get("topics", []),
+                "tags": topics,
                 "body": body.decode("utf-8"),
                 "url": base + quote(relative, safe="/"),
                 "approval_url": base + quote(approval, safe="/") if approval else None,
