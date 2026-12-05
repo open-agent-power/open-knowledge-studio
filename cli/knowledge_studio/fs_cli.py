@@ -17,7 +17,6 @@ from typing import Any, Callable
 import typer
 from rich.console import Console
 from rich.markup import escape
-from rich.table import Table
 
 from knowledge_studio.instance_cli import _instance_root
 from knowledge_studio.vfs import FS_RESPONSE_SCHEMA, VfsError, VfsService
@@ -48,6 +47,8 @@ def _vfs_error(operation: str, uri: str, exc: VfsError) -> dict:
 
 
 def _render_vfs_text(operation: str, uri: str, result: dict[str, Any]) -> None:
+    from rich.table import Table
+
     console.print(f"[bold]{escape(operation)}[/bold] {escape(uri)}")
     rows = result.get("entries") or result.get("matches") or result.get("items")
     if isinstance(rows, list):
