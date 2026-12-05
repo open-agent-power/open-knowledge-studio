@@ -586,3 +586,42 @@ def test_vfs_overview_falls_back_when_legacy_fts5_abstract_equals_title(tmp_path
     entry = overview["files"][0]
     assert entry["title"] == title
     assert entry["abstract"] == body_para
+
+
+def test_fts5_slug_keywords_boost_generic_titles_without_date_noise(tmp_path):
+    from knowledge_studio.search.fts5 import FTS5Backend, _slug_keywords
+
+    assert _slug_keywords("20260901-docs-recall-evaluation", "Recall") == "docs evaluation"
+    assert _slug_keywords("20260901-2026-07-vending-ops", "Overview") == "vending ops"
+
+    backend = FTS5Backend(root=str(tmp_path))
+    if not backend._use_fts5:
+        backend.close()
+        pytest.skip("SQLite has no FTS5 support")
+
+    backend.index([
+        {
+            "slug": "20260901-live-index",
+            "title": "Workspace Live Index",
+            "body": "Contains pointers to zephyr-telemetry and many other project notes.",
+            "tags": [],
+            "status": "active",
+            "area": "computing",
+            "type": "concept",
+            "archived": False,
+        },
+        {
+            "slug": "20260901-zephyr-telemetry-ops",
+            "title": "Project Overview",
+            "body": "Architecture guide for sensor ingestion and alert pipelines.",
+            "tags": [],
+            "status": "active",
+            "area": "computing",
+            "type": "concept",
+            "archived": False,
+        },
+    ])
+
+    hits = backend.search("zephyr telemetry ops", limit=2)
+    backend.close()
+    assert hits and hits[0].slug == "20260901-zephyr-telemetry-ops"
