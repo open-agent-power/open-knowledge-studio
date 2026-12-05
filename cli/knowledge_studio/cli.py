@@ -207,48 +207,6 @@ def security_sanitize_cmd(
     })
 
 
-@app.command(name="raw-commit", rich_help_panel="Collaboration & Advanced")
-def raw_commit_cmd(
-    manifest_dir: Path = typer.Argument(
-        ...,
-        exists=True,
-        file_okay=False,
-        dir_okay=True,
-        readable=True,
-        help="Agent-submitted manifest directory containing source-envelope.json, evidence-manifest.json, and artifacts/.",
-    ),
-    output: Optional[Path] = typer.Option(
-        None,
-        "--output",
-        "-o",
-        help="Destination directory for the assembled Raw Bundle.",
-    ),
-    overwrite: bool = typer.Option(
-        False,
-        "--overwrite",
-        help="Replace an existing Raw Bundle destination.",
-    ),
-):
-    """Validate an Agent manifest and assemble a Raw Bundle v0.2."""
-    try:
-        result = _raw_commit(
-            manifest_dir,
-            output=output,
-            overwrite=overwrite,
-        )
-    except _CommitError as exc:
-        error: dict[str, object] = {
-            "code": exc.code,
-            "message": exc.message,
-        }
-        if exc.details:
-            error["details"] = exc.details
-        _emit_json({"status": "rejected", "error": error})
-        raise typer.Exit(1)
-
-    _emit_json(result)
-
-
 # ── Recall ───────────────────────────────────────────────────────
 
 @app.command(name="recall", rich_help_panel="Core Loop")
@@ -358,16 +316,6 @@ def recall_cmd(
         console.print(Panel(item['body'], title=item['title'], subtitle=item['url'], expand=False))
     if not result["episodic"] and not result["knowledge"] and not result.get('team_knowledge'):
         console.print("[dim]No results from either path.[/dim]")
-
-
-@app.command('layout-migrate', rich_help_panel="Collaboration & Advanced")
-def layout_migrate():
-    """Unify legacy goal/discuss/skill buckets with a resumable local audit."""
-    from .layout import migrate
-    try:
-        _emit_json(migrate(_instance_root(None)))
-    except (OSError, ValueError) as exc:
-        raise typer.BadParameter(str(exc))
 
 
 # ── Root aliases ─────────────────────────────────────────────────
@@ -577,6 +525,58 @@ def distill(
         console.print(f"[green]Generated {result['drafts']} draft proposal(s) in drafts/.[/green]")
     else:
         console.print("[dim]No new draft proposals generated.[/dim]")
+
+
+@app.command(name="raw-commit", rich_help_panel="Collaboration & Advanced")
+def raw_commit_cmd(
+    manifest_dir: Path = typer.Argument(
+        ...,
+        exists=True,
+        file_okay=False,
+        dir_okay=True,
+        readable=True,
+        help="Agent-submitted manifest directory containing source-envelope.json, evidence-manifest.json, and artifacts/.",
+    ),
+    output: Optional[Path] = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Destination directory for the assembled Raw Bundle.",
+    ),
+    overwrite: bool = typer.Option(
+        False,
+        "--overwrite",
+        help="Replace an existing Raw Bundle destination.",
+    ),
+):
+    """Validate an Agent manifest and assemble a Raw Bundle v0.2."""
+    try:
+        result = _raw_commit(
+            manifest_dir,
+            output=output,
+            overwrite=overwrite,
+        )
+    except _CommitError as exc:
+        error: dict[str, object] = {
+            "code": exc.code,
+            "message": exc.message,
+        }
+        if exc.details:
+            error["details"] = exc.details
+        _emit_json({"status": "rejected", "error": error})
+        raise typer.Exit(1)
+
+    _emit_json(result)
+
+
+@app.command('layout-migrate', rich_help_panel="Collaboration & Advanced")
+def layout_migrate():
+    """Unify legacy goal/discuss/skill buckets with a resumable local audit."""
+    from .layout import migrate
+    try:
+        _emit_json(migrate(_instance_root(None)))
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc))
 
 
 # ── Instance scaffolding ─────────────────────────────────────────
