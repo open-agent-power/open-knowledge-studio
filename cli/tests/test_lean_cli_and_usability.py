@@ -733,3 +733,86 @@ def test_packaged_recall_yaml_documents_min_score_and_stays_in_sync():
     assert src_yaml.read_text(encoding="utf-8") == pkg_yaml.read_text(encoding="utf-8")
     loaded = yaml.safe_load(src_yaml.read_text(encoding="utf-8"))
     assert loaded["recall"]["min_score"] == 0.0
+
+
+def test_fts5_recall_lazy_loads_only_hits_and_applies_goal_boost(tmp_path, monkeypatch):
+    from knowledge_studio import store
+    from knowledge_studio.recall import recall_knowledge
+    from knowledge_studio.search.fts5 import FTS5Backend
+
+    _make_kb(tmp_path)
+    (tmp_path / "wiki/computing/concepts/20260901-target-cache.md").write_text(
+        "---\n"
+        "slug: 20260901-target-cache\n"
+        "title: Cache Strategy\n"
+        "type: concept\n"
+        "area: computing\n"
+        "status: active\n"
+        "---\n\nCache eviction policy with redis fallback.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "wiki/computing/concepts/20260901-goal-match.md").write_text(
+        "---\n"
+        "slug: 20260901-goal-match\n"
+        "title: Telemetry Alert Guide\n"
+        "type: concept\n"
+        "area: ops\n"
+        "status: active\n"
+        "tags: [prometheus, alerting]\n"
+        "---\n\nCache eviction check for telemetry workers.\n",
+        encoding="utf-8",
+    )
+    for i in range(6):
+        (tmp_path / f"wiki/computing/concepts/20260901-unrelated-{i}.md").write_text(
+            f"---\nslug: 20260901-unrelated-{i}\ntitle: Unrelated {i}\ntype: concept\narea: computing\nstatus: active\n---\n\nUnrelated topic {i}.\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "profiles/goals/active-ops.md").write_text(
+        "---\nslug: active-ops\ntitle: Ops Goal\ntype: goal\nstatus: active\npriority: 1\n"
+        "domains: [ops]\nkeywords: [prometheus]\n---\n\nFocus on ops telemetry.\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("OKS_ROOT", str(tmp_path))
+    # Pre-warm FTS5 index so the test measures lazy recall I/O cleanly.
+    backend = FTS5Backend(root=str(tmp_path))
+    backend.search("warm", limit=1)
+    backend.close()
+
+    parsed_files: list[str] = []
+    orig_parse = store.parse_wiki_file
+
+    def tracked_parse(path, **kwargs):
+        parsed_files.append(Path(path).stem)
+        return orig_parse(path, **kwargs)
+
+    monkeypatch.setattr(store, "parse_wiki_file", tracked_parse)
+    hits = recall_knowledge("Cache eviction", limit=2, goal="active", search_backend="fts5")
+
+    assert len(hits) == 2
+    # Goal boost matches area/keywords ('ops'/'prometheus') and lifts goal-match first.
+    assert hits[0]["slug"] == "20260901-goal-match"
+    # On-demand loader touched only the returned hit slugs, skipping unrelated wiki pages.
+    wiki_parsed = {s for s in parsed_files if s != "active-ops"}
+    assert wiki_parsed == {"20260901-target-cache", "20260901-goal-match"}
+
+
+def test_fts5_small_corpus_zero_bm25_uses_positive_floor(tmp_path, monkeypatch):
+    from knowledge_studio.recall import recall_knowledge
+
+    _make_kb(tmp_path)
+    (tmp_path / "wiki/computing/concepts/20260901-solo.md").write_text(
+        "---\n"
+        "slug: 20260901-solo\n"
+        "title: Solo SQLite Note\n"
+        "type: concept\n"
+        "area: computing\n"
+        "status: active\n"
+        "---\n\nSQLite WAL solo corpus check.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OKS_ROOT", str(tmp_path))
+    hits = recall_knowledge("SQLite WAL", limit=5, search_backend="fts5")
+    assert len(hits) == 1
+    assert hits[0]["relevance"] >= 0.1
+    assert hits[0]["score_components"]["small_corpus_floor"] is True

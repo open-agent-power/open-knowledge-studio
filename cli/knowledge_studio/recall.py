@@ -978,6 +978,7 @@ def _recall_knowledge_via_backend(
         )
 
     from .search import get_backend
+    from . import store
     from .store import repo_root
 
     owns_backend = backend is None
@@ -992,11 +993,57 @@ def _recall_knowledge_via_backend(
         backend_kwargs["goal"] = requested
     if type_filter:
         backend_kwargs["type_filter"] = type_filter
-    candidate_pages = list_wiki_pages() if candidate_pages is None else candidate_pages
-    pages = {p.get("slug"): p for p in candidate_pages}
+
     from .memory_policy import admission
     validity_mode = params.get('memory_validity', 'shadow')
-    validity, diagnostics['memory_validity'] = admission(list(pages.values()), validity_mode)
+    lazy_pages = (
+        candidate_pages is None
+        and search_backend.lower() == "fts5"
+        and not strategy.startswith("capability")
+    )
+    if lazy_pages:
+        wd = store.wiki_dir()
+        slug_paths = (
+            {f.stem: f for f in wd.rglob("*.md") if f.name != "INDEX.md"}
+            if wd.exists()
+            else {}
+        )
+        access_counts = store._load_access_counts() if slug_paths else {}
+        pages: dict[str, dict[str, Any]] = {}
+        validity: dict[str, dict[str, Any]] = {}
+        # Validate validity_mode upfront even before loading any hit pages.
+        _, empty_report = admission([], validity_mode)
+    else:
+        candidate_pages = list_wiki_pages() if candidate_pages is None else candidate_pages
+        pages = {p.get("slug"): p for p in candidate_pages}
+        validity, diagnostics['memory_validity'] = admission(list(pages.values()), validity_mode)
+        slug_paths = {}
+        access_counts = {}
+
+    def _get_page(slug: str) -> dict[str, Any] | None:
+        if slug in pages:
+            return pages[slug]
+        if not lazy_pages:
+            return None
+        path = slug_paths.get(slug)
+        if path is None:
+            return None
+        meta = store.parse_wiki_file(path)
+        if not meta:
+            return None
+        ac = access_counts.get(slug, 0)
+        meta["access_count"] = ac
+        score = store.compute_score(meta, ac)
+        meta["score"] = score
+        meta["tier"] = store.compute_tier(score)
+        meta["quality_score"] = store.compute_quality(meta)
+        if "status" not in meta:
+            meta["status"] = "active"
+        pages[slug] = meta
+        page_validity, _ = admission([meta], validity_mode)
+        validity.update(page_validity)
+        return meta
+
     warned_missing: set[str] = set()
     scope_areas = {s.strip().lower() for s in (scope or "").split(",") if s.strip()}
     type_lower = type_filter.strip().lower() if type_filter else ""
@@ -1006,7 +1053,7 @@ def _recall_knowledge_via_backend(
         return False
 
     def _eligible_hit(hit: Any) -> bool:
-        page = pages.get(hit.slug)
+        page = _get_page(hit.slug)
         if not page:
             if hit.slug not in warned_missing:
                 _logger.warning(
@@ -1047,7 +1094,8 @@ def _recall_knowledge_via_backend(
                              'topic_id': topic_id, 'goal_context': goal_context,
                              'candidate_pages': candidate_pages, 'params': params}
         fetch_limit = limit
-        maximum = max(limit, len(pages))
+        total_pages = len(slug_paths) if lazy_pages else len(pages)
+        maximum = max(limit, total_pages)
         while True:
             candidates = selected_backend.search(
                 query, limit=fetch_limit, scope=scope, **search_kwargs
@@ -1060,13 +1108,20 @@ def _recall_knowledge_via_backend(
                 return list(admitted.values())[:limit]
             fetch_limit = min(fetch_limit * 2, maximum)
 
-    # Corpus policy counts are distinct from query matches returned by the index.
-    from types import SimpleNamespace
-    for slug in pages:
-        _eligible_hit(SimpleNamespace(slug=slug, backend=search_backend))
-    diagnostics["corpus_excluded"] = {reason: len(slugs) for reason, slugs in diagnostics["filtered"].items()}
-    diagnostics["filtered"] = {}
-    hits = _search_admitted(backend)
+    if lazy_pages:
+        diagnostics["corpus_excluded"] = {}
+        hits = _search_admitted(backend)
+        _, diagnostics["memory_validity"] = (
+            admission(list(pages.values()), validity_mode) if pages else ({}, empty_report)
+        )
+    else:
+        # Corpus policy counts are distinct from query matches returned by the index.
+        from types import SimpleNamespace
+        for slug in pages:
+            _eligible_hit(SimpleNamespace(slug=slug, backend=search_backend))
+        diagnostics["corpus_excluded"] = {reason: len(slugs) for reason, slugs in diagnostics["filtered"].items()}
+        diagnostics["filtered"] = {}
+        hits = _search_admitted(backend)
 
     # v0.6.3: embedding fallback — fts5/native 召回空或明显不足时，
     # 且 embedding_fallback 开启 + embedding connector 可用，切语义召回补充。
@@ -1093,19 +1148,37 @@ def _recall_knowledge_via_backend(
     if owns_backend and hasattr(backend, "close"):
         backend.close()
 
-    # v0.6.0: goal boost 在注入层——fts5 召回 top-N 后，goal 命中的 slug
-    # 往前排（不改召回分数，只改注入顺序）。这是 oks 灵魂与召回精度分层
-    # 的实践：召回用 fts5（96% 精度），注入时 goal/review 等灵魂 boost。
+    # v0.6.0: goal boost 在注入层——fts5 召回 top-N 后，goal 命中的页
+    # 往前排（不改召回分数，只改注入顺序）。匹配 goal slug、domains 或 keywords。
     if goal_context.get("mode") != "none":
         goal_slugs = {g.get("slug") for g in goal_context.get("goals", [])}
-        if goal_slugs:
-            hits.sort(key=lambda h: (h.slug not in goal_slugs, -h.score))
+        goal_domains = goal_context.get("domains", set())
+        goal_keywords = goal_context.get("keywords", set())
+
+        def _hit_matches_goal(hit: Any) -> bool:
+            if hit.slug in goal_slugs:
+                return True
+            page = _get_page(hit.slug)
+            if not page:
+                return False
+            page_area = str(page.get("area", "")).lower().strip()
+            if goal_domains and page_area in goal_domains:
+                return True
+            if goal_keywords:
+                raw_tags = page.get("tags", "")
+                tag_str = " ".join(str(t) for t in raw_tags) if isinstance(raw_tags, list) else str(raw_tags or "")
+                searchable = f"{page.get('title', '')} {tag_str} {page.get('body', '')}".lower()
+                if any(kw in searchable for kw in goal_keywords):
+                    return True
+            return False
+
+        hits.sort(key=lambda h: (not _hit_matches_goal(h), -h.score))
 
     # 补全 recall-hit/v1 字段：backend 返回 SearchHit（slug/title/score），
     # 其余字段从 wiki 页详情查补，保证 /query skill 和 eval 不受影响。
     results: list[dict[str, Any]] = []
     for h in hits:
-        p = pages.get(h.slug)
+        p = _get_page(h.slug)
         if not p or not p.get("file_path"):
             _logger.warning(
                 "recall backend skipped hit without a current wiki page: "
@@ -1126,6 +1199,10 @@ def _recall_knowledge_via_backend(
             )
             continue
         review = p.get("review") or {}
+        raw_score = float(h.score)
+        small_corpus_floor = h.backend == "fts5" and raw_score < 1e-3
+        # Preserve relative hit ordering when SQLite FTS5 clamps IDF to 1e-6 on tiny corpora.
+        effective_rel = round(0.1 + max(0.0, raw_score) * 10_000.0, 6) if small_corpus_floor else raw_score
         entry: dict[str, Any] = {
             "schema_version": RECALL_HIT_SCHEMA,
             "channel": "knowledge",
@@ -1138,7 +1215,7 @@ def _recall_knowledge_via_backend(
             "status": p.get("status", "active"),
             "archived": is_wiki_page_archived(p),
             "score": round(float(p.get("score", 0) or 0), 3),
-            "relevance": float(h.score),
+            "relevance": effective_rel,
             "confidence": p.get("confidence", 0.8),
             "body_preview": _make_preview(
                 p.get("body", ""),
@@ -1154,13 +1231,14 @@ def _recall_knowledge_via_backend(
             "relationship": p.get("relationship", ""),
             "backend": h.backend,
             "score_components": {
-                "retrieval_score": float(h.score),
-                "fts5_score": float(h.score),
+                "retrieval_score": raw_score,
+                "fts5_score": raw_score,
                 "backend": h.backend,
                 # v0.6.0: oks 灵魂在注入层——type_boost + review_bonus +
                 # generic_demotion（CV from native 6+1 的灵魂因子）。
                 # 不改 fts5 召回顺序，只作为注入层 boost 标注，供 /query + eval 可见。
                 "injection_boost": round(_injection_boost(p, h), 3),
+                **({"small_corpus_floor": True} if small_corpus_floor else {}),
                 **({"node": h.extra.get("best_node")} if h.extra.get("best_node") else {}),
             },
         }
