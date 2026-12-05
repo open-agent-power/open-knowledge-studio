@@ -772,11 +772,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("request body must be an object")
         return value
 
-    def _reject_post(self, status, message, **details):
+    def _reject_post(self, status, message, *, max_drain: int = 65536, **details):
         """Consume a bounded request body before sending a JSON rejection."""
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            self._drain_post_body(length)
+            self.connection.settimeout(1)
+            if 0 < length <= max_drain:
+                self._drain_post_body(length, limit=max_drain)
         except (ValueError, OSError):
             pass
         self.send_json(status, {"error": message, **details})
@@ -852,11 +854,16 @@ class Handler(BaseHTTPRequestHandler):
         import yaml
 
         try:
+            max_body = ev.MAX_UPLOAD + 65536 if route.endswith("/import") else 65536
             if route != "/api/evaluation/compare":
                 if not self.server.local_edit or self.headers.get("Origin") != allowed_origin:
-                    self._reject_post(403, "Local editing and explicit same-origin requests are required")
+                    self._reject_post(
+                        403,
+                        "Local editing and explicit same-origin requests are required",
+                        max_drain=max_body,
+                    )
                     return
-            payload = self.read_json(max_bytes=ev.MAX_UPLOAD + 65536 if route.endswith("/import") else 65536)
+            payload = self.read_json(max_bytes=max_body)
             if payload.get("expected_knowledge_base") != str(self.kb_root):
                 raise ValueError("Knowledge base changed; reload before continuing")
             from . import evaluation_feedback as feedback
@@ -874,17 +881,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
 
     def _post_studio(self, route: str, allowed_origin: str) -> None:
+        max_studio_body = 12 * 1024 * 1024 if route.endswith("/discussion-comments") else 65536
         if not getattr(self.server, "local_edit", False):
-            self._reject_post(403, "Local editing is disabled; use oks mail serve --local-edit")
+            self._reject_post(
+                403,
+                "Local editing is disabled; use oks mail serve --local-edit",
+                max_drain=max_studio_body,
+            )
             return
         if self.headers.get("Origin") != allowed_origin:
-            self._reject_post(403, "An explicit same-origin request is required for local editing")
+            self._reject_post(
+                403,
+                "An explicit same-origin request is required for local editing",
+                max_drain=max_studio_body,
+            )
             return
         from . import studio
         import yaml
 
         try:
-            request = self.read_json(max_bytes=12 * 1024 * 1024 if route.endswith("/discussion-comments") else 65536)
+            request = self.read_json(max_bytes=max_studio_body)
             if request.get("expected_knowledge_base") != str(self.kb_root):
                 self.send_json(409, {"error": "知识库已切换，请重新读取。", "code": "instance_changed"})
                 return
