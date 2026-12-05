@@ -97,15 +97,27 @@ def is_sensitive_key(key: str) -> bool:
     return key in SENSITIVE_KEYS
 
 
-def find_sensitive_spans(text: str) -> list[tuple[int, int]]:
+def find_sensitive_spans(
+    text: str,
+    *,
+    extra_patterns: list[str | re.Pattern[str]] | None = None,
+) -> list[tuple[int, int]]:
     """Return (start, end) spans of sensitive patterns in free text.
 
     Used by redact_text() to replace credential-bearing substrings.
     """
     spans: list[tuple[int, int]] = []
-    for pattern in SENSITIVE_PATTERNS:
+    patterns: list[re.Pattern[str]] = list(SENSITIVE_PATTERNS)
+    if extra_patterns:
+        for raw_pat in extra_patterns:
+            if isinstance(raw_pat, re.Pattern):
+                patterns.append(raw_pat)
+            elif isinstance(raw_pat, str) and raw_pat:
+                patterns.append(re.compile(raw_pat, re.IGNORECASE | re.MULTILINE))
+    for pattern in patterns:
         for match in pattern.finditer(text):
-            spans.append((match.start(), match.end()))
+            if match.start() < match.end():
+                spans.append((match.start(), match.end()))
     # Sort and merge overlapping spans
     spans.sort()
     merged: list[tuple[int, int]] = []

@@ -55,10 +55,23 @@ def _compute_vitality(pages: list[dict], seven_days_ago: datetime) -> dict:
     }
 
 
+def _has_human_review(item: dict) -> bool:
+    return bool(item.get("review") or item.get("human_reviewed_at"))
+
+
+def _safe_float(value, default: float) -> float:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _compute_value(pages: list[dict]) -> dict:
     traced = [item for item in pages if item.get("traces")]
-    with_review = [item for item in pages if item.get("review")]
-    total_access = sum(item.get("access_count", 0) for item in pages)
+    with_review = [item for item in pages if _has_human_review(item)]
+    total_access = sum(int(_safe_float(item.get("access_count", 0), 0.0)) for item in pages)
     avg_access = total_access / len(pages) if pages else 0
     return {
         "wiki_with_traces": len(traced),
@@ -73,10 +86,10 @@ def _compute_credibility(pages: list[dict], ninety_days_ago: datetime) -> dict:
     if total == 0:
         return {"trace_coverage": 0, "review_coverage": 0, "fresh_ratio": 0, "avg_confidence": 0, "avg_score": 0}
     traced = [item for item in pages if item.get("traces")]
-    reviewed = [item for item in pages if item.get("review")]
-    fresh = [item for item in pages if _parse_date(item.get("created")) >= ninety_days_ago or item.get("access_count", 0) > 0]
-    avg_confidence = sum(item.get("confidence", 0.5) for item in pages) / total
-    avg_score = sum(item.get("score", 0) for item in pages) / total
+    reviewed = [item for item in pages if _has_human_review(item)]
+    fresh = [item for item in pages if _parse_date(item.get("created")) >= ninety_days_ago or _safe_float(item.get("access_count", 0), 0.0) > 0]
+    avg_confidence = sum(_safe_float(item.get("confidence"), 0.5) for item in pages) / total
+    avg_score = sum(_safe_float(item.get("score"), 0.0) for item in pages) / total
     return {
         "trace_coverage": round(len(traced) / total, 3),
         "review_coverage": round(len(reviewed) / total, 3),
