@@ -334,7 +334,7 @@ class FTS5Backend:
             if isinstance(tags, list):
                 tags = " ".join(str(t) for t in tags)
 
-            front, md_body, code = _parse_md(f"{title}\n\n{body}")
+            front, md_body, code = _parse_md(body)
             abstract = _extract_abstract(md_body, page.get("abstract"))
             capability = " ".join(str(page.get(k) or "") for k in
                                   ("skill_id", "skill_description", "skill_category")) if page.get("artifact_kind") == "skill" else ""

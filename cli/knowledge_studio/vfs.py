@@ -613,7 +613,7 @@ class VfsService:
                     title, abstract = fts_summaries.get(child.stem, ("", ""))
                 if not title and not abstract:
                     title, abstract = _read_md_summary(child)
-                elif not abstract:
+                elif not abstract or abstract == title:
                     _, abstract = _read_md_summary(child)
                 if title:
                     entry["title"] = title

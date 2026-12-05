@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import types
@@ -500,3 +501,88 @@ def test_embedding_backend_atomic_persist_prunes_ghosts_and_scopes_root(tmp_path
     cold._load_persisted()
     assert cold._slugs == []
     assert cold._vectors is None
+
+
+def test_fts5_index_extracts_body_abstract_instead_of_repeating_title(tmp_path):
+    from knowledge_studio.search.fts5 import FTS5Backend
+    from knowledge_studio.vfs import VfsResolver, VfsService
+
+    _make_kb(tmp_path)
+    title = "Unique Title Line"
+    body_para = "Distinct first body paragraph summarizing sqlite indexing."
+    page_path = tmp_path / "wiki/computing/concepts/20260903-no-front-abstract.md"
+    page_path.write_text(
+        f"---\nslug: 20260903-no-front-abstract\ntitle: \"{title}\"\ntype: concept\narea: computing\nstatus: active\n---\n\n# {title}\n\n{body_para}\n",
+        encoding="utf-8",
+    )
+
+    backend = FTS5Backend(root=str(tmp_path))
+    backend.index([
+        {
+            "slug": "20260903-no-front-abstract",
+            "title": title,
+            "body": f"# {title}\n\n{body_para}\n",
+            "tags": ["fts5"],
+            "status": "active",
+            "area": "computing",
+            "type": "concept",
+            "archived": False,
+        }
+    ])
+    backend.close()
+
+    before = _snapshot(tmp_path)
+    overview = VfsService(VfsResolver(tmp_path)).overview("oks://wiki/computing/concepts/")
+    assert _snapshot(tmp_path) == before
+
+    assert len(overview["files"]) == 1
+    entry = overview["files"][0]
+    assert entry["title"] == title
+    assert entry["abstract"] == body_para
+    assert entry["abstract"] != entry["title"]
+
+
+def test_vfs_overview_falls_back_when_legacy_fts5_abstract_equals_title(tmp_path):
+    from knowledge_studio.search.fts5 import FTS5Backend
+    from knowledge_studio.vfs import VfsResolver, VfsService
+
+    _make_kb(tmp_path)
+    title = "Legacy Indexed Heading"
+    body_para = "Recovered body summary from disk without writing sidecars."
+    slug = "20260903-legacy-db"
+    page_path = tmp_path / f"wiki/computing/concepts/{slug}.md"
+    page_path.write_text(
+        f"---\nslug: {slug}\ntitle: \"{title}\"\ntype: concept\narea: computing\nstatus: active\n---\n\n# {title}\n\n{body_para}\n",
+        encoding="utf-8",
+    )
+
+    backend = FTS5Backend(root=str(tmp_path))
+    backend.index([
+        {
+            "slug": slug,
+            "title": title,
+            "body": f"# {title}\n\n{body_para}\n",
+            "tags": ["fts5"],
+            "status": "active",
+            "area": "computing",
+            "type": "concept",
+            "archived": False,
+        }
+    ])
+    backend.close()
+
+    # Simulate an older .oks/fts5.db where pages.abstract repeated pages.title.
+    conn = sqlite3.connect(str(tmp_path / ".oks/fts5.db"))
+    conn.execute("UPDATE pages SET abstract = title WHERE slug = ?", (slug,))
+    conn.commit()
+    conn.close()
+
+    before = _snapshot(tmp_path)
+    overview = VfsService(VfsResolver(tmp_path)).overview("oks://wiki/computing/concepts/")
+    assert _snapshot(tmp_path) == before
+    assert not (tmp_path / ".oks/fts5.db-wal").exists()
+    assert not (tmp_path / ".oks/fts5.db-shm").exists()
+
+    entry = overview["files"][0]
+    assert entry["title"] == title
+    assert entry["abstract"] == body_para
