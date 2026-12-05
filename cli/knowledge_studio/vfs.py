@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import sqlite3
 from urllib.parse import quote, unquote, urlsplit
 
 from knowledge_studio.config import get_kb_root
@@ -248,6 +249,94 @@ def _validate_find(query: str, max_results: int) -> str:
     return normalized
 
 
+def _lookup_fts5_summaries(root: Path, slugs: list[str]) -> dict[str, tuple[str, str]]:
+    """Read (title, abstract) pairs from .oks/fts5.db without creating sidecar files."""
+    if not slugs:
+        return {}
+    db_path = root / ".oks" / "fts5.db"
+    if not db_path.is_file():
+        return {}
+    mode = "mode=ro" if db_path.with_name("fts5.db-wal").exists() else "mode=ro&immutable=1"
+    uri = f"{db_path.resolve().as_uri()}?{mode}"
+    summaries: dict[str, tuple[str, str]] = {}
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        for i in range(0, len(slugs), 500):
+            chunk = slugs[i : i + 500]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT slug, title, abstract FROM pages WHERE slug IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for slug, title, abstract in rows:
+                summaries[str(slug)] = (str(title or "").strip(), str(abstract or "").strip())
+    except sqlite3.Error:
+        return {}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    return summaries
+
+
+def _strip_yaml_scalar(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1].strip()
+    return value
+
+
+def _read_md_summary(path: Path) -> tuple[str, str]:
+    """Extract lightweight (title, abstract) from the first 4 KiB of a Markdown file."""
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(4096)
+    except OSError:
+        return "", ""
+    if b"\x00" in raw:
+        return "", ""
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    title = ""
+    abstract = ""
+    body_start = 0
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            line = lines[idx].strip()
+            if line == "---":
+                body_start = idx + 1
+                break
+            if ":" in line:
+                key, val = line.split(":", 1)
+                key = key.strip().lower()
+                scalar = _strip_yaml_scalar(val)
+                if scalar in {"|", "|-", ">", ">-"}:
+                    continue
+                if key == "title" and scalar and not title:
+                    title = scalar
+                elif key == "abstract" and scalar and not abstract:
+                    abstract = scalar[:160]
+    in_code_fence = False
+    for line in lines[body_start:]:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence or not stripped:
+            continue
+        if stripped.startswith("#"):
+            if not title and stripped.startswith("# "):
+                title = stripped[2:].strip()
+            continue
+        if not abstract:
+            abstract = stripped[:160]
+            if title:
+                break
+    return title, abstract
+
+
 class VfsService:
     def __init__(self, resolver: VfsResolver | None = None):
         self.resolver = resolver or VfsResolver()
@@ -490,6 +579,7 @@ class VfsService:
             from .library_vfs import request
             return request(self.resolver.root, uri, "overview")
         node = self.resolver.resolve(uri)
+        visible_children: list[Path] = []
         if node.synthetic_root:
             children = self.ls(uri)["entries"]
         else:
@@ -498,13 +588,37 @@ class VfsService:
                 raise VfsError(
                     "NOT_DIRECTORY", f"Not a directory: {node.uri.render()}"
                 )
-            children = [
-                self._entry(child)
-                for child in self._visible_children(node.path, node.mount)
-            ]
+            visible_children = self._visible_children(node.path, node.mount)
+            children = [self._entry(child) for child in visible_children]
 
         directories = [entry for entry in children if entry["type"] == "directory"]
         files = [entry for entry in children if entry["type"] == "file"]
+        if not node.synthetic_root and node.mount is not None:
+            child_by_name = {child.name: child for child in visible_children}
+            wiki_slugs = [
+                child_by_name[entry["name"]].stem
+                for entry in files
+                if entry["name"] in child_by_name
+                and node.mount.scope == "wiki"
+                and entry["name"].lower().endswith(".md")
+                and entry["name"] != "INDEX.md"
+            ]
+            fts_summaries = _lookup_fts5_summaries(self.resolver.root, wiki_slugs)
+            for entry in files:
+                child = child_by_name.get(entry["name"])
+                if child is None or not entry["name"].lower().endswith(".md"):
+                    continue
+                title, abstract = ("", "")
+                if node.mount.scope == "wiki" and entry["name"] != "INDEX.md":
+                    title, abstract = fts_summaries.get(child.stem, ("", ""))
+                if not title and not abstract:
+                    title, abstract = _read_md_summary(child)
+                elif not abstract:
+                    _, abstract = _read_md_summary(child)
+                if title:
+                    entry["title"] = title
+                if abstract:
+                    entry["abstract"] = abstract
         counts = {
             node_type: sum(entry["type"] == node_type for entry in children)
             for node_type in ("directory", "file", "special")

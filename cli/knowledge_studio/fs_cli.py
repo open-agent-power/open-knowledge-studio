@@ -50,6 +50,40 @@ def _render_vfs_text(operation: str, uri: str, result: dict[str, Any]) -> None:
     from rich.table import Table
 
     console.print(f"[bold]{escape(operation)}[/bold] {escape(uri)}")
+    if operation == "overview" and "directories" in result and "files" in result:
+        counts = result.get("counts") or {}
+        summary = ", ".join(f"{k}={v}" for k, v in counts.items())
+        if summary:
+            console.print(escape(summary))
+        if result.get("index_uri"):
+            console.print(f"index: {escape(str(result['index_uri']))}")
+        dirs = result.get("directories") or []
+        if dirs:
+            dir_table = Table(title="Directories", show_header=True)
+            dir_table.add_column("Name")
+            dir_table.add_column("URI")
+            for row in dirs:
+                dir_table.add_row(
+                    escape(str(row.get("name", ""))),
+                    escape(str(row.get("uri", ""))),
+                )
+            console.print(dir_table)
+        files = result.get("files") or []
+        if files:
+            file_table = Table(title="Files", show_header=True)
+            file_table.add_column("Name")
+            file_table.add_column("Title")
+            file_table.add_column("Abstract")
+            file_table.add_column("URI")
+            for row in files:
+                file_table.add_row(
+                    escape(str(row.get("name", ""))),
+                    escape(str(row.get("title", ""))),
+                    escape(str(row.get("abstract", ""))),
+                    escape(str(row.get("uri", ""))),
+                )
+            console.print(file_table)
+        return
     rows = result.get("entries") or result.get("matches") or result.get("items")
     if isinstance(rows, list):
         table = Table(show_header=True)
