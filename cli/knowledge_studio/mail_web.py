@@ -1,4 +1,5 @@
 """Packaged loopback Mail workspace; all persistence uses Mail Core."""
+import contextlib
 import html
 import json
 import hashlib
@@ -1311,12 +1312,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _drain_post_body(self, length: int, limit: int = 12 * 1024 * 1024) -> None:
+        if length <= 0:
+            return
+        self.connection.settimeout(1)
+        remaining = min(length, limit)
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
     def read_json(self, max_bytes=65536):
-        length = int(self.headers.get("Content-Length", "0") or 0)
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError as exc:
+            raise ValueError("invalid Content-Length header") from exc
         if length <= 0 or length > max_bytes:
             if length > 0:
-                self.connection.settimeout(1)
-                self.rfile.read(min(length, 131072))
+                with contextlib.suppress(OSError):
+                    self._drain_post_body(length)
             raise ValueError(f"request body must be between 1 and {max_bytes} bytes")
         value = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(value, dict):
@@ -1326,15 +1341,13 @@ class Handler(BaseHTTPRequestHandler):
     def _reject_post(self, status, message, **details):
         """Consume a bounded request body before sending a JSON rejection.
 
-        Windows clients can see a connection reset when an HTTP/1.0 handler
-        closes with unread POST bytes. Rejections must leave the request stream
-        in the same state as accepted JSON requests.
+        macOS/Windows clients can see a connection reset (ECONNRESET) when an
+        HTTP/1.0 handler closes with unread POST bytes (>64 KiB evaluation or
+        comment payloads). Drain in 64 KiB chunks without buffering the body.
         """
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            self.connection.settimeout(1)
-            if 0 < length <= 65536:
-                self.rfile.read(length)
+            self._drain_post_body(length)
         except (ValueError, OSError):
             pass
         self.send_json(status, {"error": message, **details})

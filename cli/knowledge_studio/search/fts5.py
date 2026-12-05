@@ -327,15 +327,14 @@ class FTS5Backend:
         Content changes replace FTS rows. State/classification changes update
         only the metadata row. Complete snapshots remove absent pages.
         """
-        with _db_thread_lock(self._db_path):
-            with self._conn:
-                self._conn.execute("BEGIN IMMEDIATE")
-                source_snapshot = self._conn.execute(
-                    "SELECT value FROM meta WHERE key='wiki_fingerprint'"
-                ).fetchone()
-                self._index_pages(pages, complete=complete)
-                # Keep this override local to this instance while its source is unchanged.
-                self._conn.execute("UPDATE meta SET value='' WHERE key='wiki_fingerprint'")
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            source_snapshot = self._conn.execute(
+                "SELECT value FROM meta WHERE key='wiki_fingerprint'"
+            ).fetchone()
+            self._index_pages(pages, complete=complete)
+            # Keep this override local to this instance while its source is unchanged.
+            self._conn.execute("UPDATE meta SET value='' WHERE key='wiki_fingerprint'")
         if source_snapshot and source_snapshot[0]:
             self._source_fingerprint = source_snapshot[0]
 
@@ -494,34 +493,33 @@ class FTS5Backend:
             return  # 新鲜，跳过
         from ..store import parse_wiki_file
 
-        with _db_thread_lock(self._db_path):
-            with self._conn:
-                # Serialize refreshes before reading source files, then recheck after waiting.
-                self._conn.execute("BEGIN IMMEDIATE")
-                current = self._wiki_fingerprint()
-                row = self._conn.execute(
-                    "SELECT value FROM meta WHERE key='wiki_fingerprint'"
-                ).fetchone()
-                if current == (row[0] if row else "") or current == self._source_fingerprint:
-                    return
-                pages, complete = [], True
-                for path in (Path(root) / "wiki").rglob("*.md"):
-                    if path.name == "INDEX.md":
-                        continue
-                    try:
-                        page = parse_wiki_file(path, strict=True)
-                    except OSError:
-                        complete = False
-                        continue
-                    if page:
-                        pages.append(page)
-                self._index_pages(pages, complete=True)
-                # Source edits during the read leave the cache stale for the next recall.
-                marker = current if complete and current == self._wiki_fingerprint() else ""
-                self._conn.execute(
-                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-                    ("wiki_fingerprint", marker),
-                )
+        with self._conn:
+            # Serialize refreshes before reading source files, then recheck after waiting.
+            self._conn.execute("BEGIN IMMEDIATE")
+            current = self._wiki_fingerprint()
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key='wiki_fingerprint'"
+            ).fetchone()
+            if current == (row[0] if row else "") or current == self._source_fingerprint:
+                return
+            pages, complete = [], True
+            for path in (Path(root) / "wiki").rglob("*.md"):
+                if path.name == "INDEX.md":
+                    continue
+                try:
+                    page = parse_wiki_file(path, strict=True)
+                except OSError:
+                    complete = False
+                    continue
+                if page:
+                    pages.append(page)
+            self._index_pages(pages, complete=True)
+            # Source edits during the read leave the cache stale for the next recall.
+            marker = current if complete and current == self._wiki_fingerprint() else ""
+            self._conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                ("wiki_fingerprint", marker),
+            )
         self._source_fingerprint = None
 
     def _build_match_expr(self, query: str) -> str | None:
