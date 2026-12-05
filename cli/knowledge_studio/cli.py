@@ -302,20 +302,11 @@ def recall_cmd(
             type_filter=type_filter,
             knowledge_only=knowledge_only,
             search_backend=search_backend,
+            min_score=floor_override,
         )
     except ValueError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(2)
-
-    if floor_override is not None:
-        result["episodic"] = [
-            h for h in result.get("episodic", [])
-            if float(h.get("relevance", h.get("rel", 0))) >= floor_override
-        ]
-        result["knowledge"] = [
-            h for h in result.get("knowledge", [])
-            if float(h.get("relevance", h.get("rel", 0))) >= floor_override
-        ]
 
     if output_format == "json":
         if compact:

@@ -286,7 +286,7 @@ def load_recall_params(root=None):
 
     params = {
         "recall_floor": 0.7, "recall_topn": 3, "recall_minlen": 6,
-        "recall_cooldown": 10,
+        "recall_cooldown": 10, "recall_min_score": 0.0,
         "posttool_mode": "signal", "posttool_signal_rel_floor": 2.5,
         "conflict_window": 300, "search_backend": "fts5", "mail_topn": 3,
         # v0.6.3: embedding fallback — fts5 召回空/明显不足时切 embedding 补充
@@ -311,6 +311,7 @@ def load_recall_params(root=None):
             params["recall_topn"] = int(rc.get("topn", params["recall_topn"]))
             params["recall_minlen"] = int(rc.get("minlen", params["recall_minlen"]))
             params["recall_cooldown"] = int(rc.get("cooldown", params["recall_cooldown"]))
+            params["recall_min_score"] = float(rc.get("min_score", params["recall_min_score"]))
             params["posttool_mode"] = str(pc.get("mode", params["posttool_mode"]))
             params["posttool_signal_rel_floor"] = float(pc.get("signal_rel_floor", params["posttool_signal_rel_floor"]))
             params["conflict_window"] = int(cc.get("window", params["conflict_window"]))
@@ -431,6 +432,40 @@ def describe_goal_selection(
     }
 
 
+def _resolve_min_score(min_score: float | None, params: dict | None = None) -> float:
+    raw = (params or {}).get("recall_min_score", 0.0) if min_score is None else min_score
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+        raise ValueError("min_score must be a non-negative finite number")
+    value = float(raw)
+    if value < 0:
+        raise ValueError("min_score must be a non-negative finite number")
+    return value
+
+
+def _filter_hits_by_min_score(
+    hits: list[dict[str, Any]],
+    threshold: float,
+    *,
+    score_keys: tuple[str, ...] = ("relevance",),
+) -> tuple[list[dict[str, Any]], int]:
+    if threshold <= 0:
+        return hits, 0
+    kept: list[dict[str, Any]] = []
+    for item in hits:
+        val: float | None = None
+        for key in score_keys:
+            candidate = item.get(key)
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                val = float(candidate)
+                break
+        if val is None or val >= threshold:
+            kept.append(item)
+    for rank, item in enumerate(kept, start=1):
+        if "rank" in item:
+            item["rank"] = rank
+    return kept, len(hits) - len(kept)
+
+
 def recall(
     query: str = "",
     topic_id: int | None = None,
@@ -451,6 +486,7 @@ def recall(
     feedback_project: str | None = None,
     workspace: Path | None = None,
     use_task: bool = True,
+    min_score: float | None = None,
 ) -> dict[str, Any]:
     """Two-path recall: episodic (raw/ + profiles/) + knowledge (wiki/).
 
@@ -492,6 +528,7 @@ def recall(
     diagnostics = {"task": task}
     goal_context = _resolve_goal_context(goal, goal_boost=goal_boost)
     params = load_recall_params()
+    effective_min_score = _resolve_min_score(min_score, params)
     # v0.6.0: CLI 未显式传 search_backend 时读 settings/recall.yaml
     if not search_backend:
         search_backend = params.get("search_backend", "fts5")
@@ -501,11 +538,24 @@ def recall(
     episodic_done = perf_counter()
     knowledge = _recall_knowledge_via_backend(query=query, topic_id=topic_id, limit=limit, scope=scope,
         goal_context=goal_context, explain=explain, type_filter=type_filter,
-        search_backend=search_backend, diagnostics=diagnostics, params=params)
+        search_backend=search_backend, diagnostics=diagnostics, params=params, min_score=min_score)
     knowledge_done = perf_counter()
     from . import linked_sources
     team_hits, team_warnings = linked_sources.search(repo_root(), query, limit=limit, scope=scope, type_filter=type_filter)
     team_done = perf_counter()
+    if effective_min_score > 0:
+        episodic, episodic_dropped = _filter_hits_by_min_score(
+            episodic, effective_min_score, score_keys=("relevance", "rel")
+        )
+        team_hits, team_dropped = _filter_hits_by_min_score(
+            team_hits, effective_min_score, score_keys=("relevance", "score")
+        )
+        diagnostics["min_score"] = effective_min_score
+        if episodic_dropped:
+            diagnostics.setdefault("filtered", {})["episodic_below_min_score"] = episodic_dropped
+        if team_dropped:
+            diagnostics.setdefault("filtered", {})["team_below_min_score"] = team_dropped
+        diagnostics["abstained"] = not (knowledge or episodic or team_hits)
     if team_warnings:
         diagnostics['team_warnings'] = team_warnings
     result = {
@@ -773,6 +823,7 @@ def recall_knowledge(
     params: dict | None = None,
     goal_context: dict | None = None,
     backend: Any | None = None,
+    min_score: float | None = None,
 ) -> list[dict[str, Any]]:
     """Find wiki pages relevant to the query via 6+1-factor scoring.
 
@@ -809,6 +860,7 @@ def recall_knowledge(
         candidate_pages=candidate_pages,
         params=params,
         backend=backend,
+        min_score=min_score,
     )
 
 
@@ -828,6 +880,7 @@ def _recall_knowledge_via_backend(
     candidate_pages: list[dict] | None = None,
     params: dict | None = None,
     backend: Any | None = None,
+    min_score: float | None = None,
 ) -> list[dict[str, Any]]:
     """Dispatch knowledge recall — Triple-Layer Recall 召回层 (CONSTITUTION A8).
 
@@ -848,6 +901,7 @@ def _recall_knowledge_via_backend(
     if diagnostics is None:
         diagnostics = {}
     params = load_recall_params() if params is None else params
+    effective_min_score = _resolve_min_score(min_score, params)
     diagnostics.update(strategy=strategy, filtered={})
     search_backend = search_backend or params.get("search_backend", "fts5")
     if search_backend.lower() in ("native", "legacy"):
@@ -866,6 +920,7 @@ def _recall_knowledge_via_backend(
             diagnostics=diagnostics,
             candidate_pages=candidate_pages,
             params=params,
+            min_score=min_score,
         )
 
     from .search import get_backend
@@ -1063,6 +1118,12 @@ def _recall_knowledge_via_backend(
             entry["body_preview"] = str(p.get("skill_description") or "")
             entry["load_command"] = f"oks skills load {p['skill_id']} --version {p['skill_version']}"
         results.append(entry)
+    if effective_min_score > 0:
+        results, dropped_below = _filter_hits_by_min_score(results, effective_min_score)
+        diagnostics["min_score"] = effective_min_score
+        if dropped_below:
+            diagnostics.setdefault("filtered", {})["below_min_score"] = dropped_below
+        diagnostics["abstained"] = len(results) == 0
     return _apply_budget(results, params)
 
 
@@ -1078,9 +1139,11 @@ def _recall_knowledge_with_context(
     candidate_pages: list[dict] | None = None,
     diagnostics: dict | None = None,
     params: dict | None = None,
+    min_score: float | None = None,
 ) -> list[dict[str, Any]]:
     all_pages = list_wiki_pages() if candidate_pages is None else candidate_pages
     params = load_recall_params() if params is None else params
+    effective_min_score = _resolve_min_score(min_score, params)
     from .memory_policy import admission
     validity_mode = params.get('memory_validity', 'shadow')
     validity, report = admission(all_pages, validity_mode)
@@ -1089,6 +1152,9 @@ def _recall_knowledge_with_context(
     if validity_mode == 'enforce':
         all_pages = [p for p in all_pages if validity[p['slug']]['eligible']]
     if not all_pages:
+        if effective_min_score > 0 and diagnostics is not None:
+            diagnostics["min_score"] = effective_min_score
+            diagnostics["abstained"] = True
         return []
 
     scope_areas = {s.strip().lower() for s in scope.split(",") if s.strip()} if scope else set()
@@ -1177,6 +1243,16 @@ def _recall_knowledge_with_context(
             entry["reasons"] = components["reasons"]
             entry["goal_matches"] = components["goal_matches"]
         results.append(entry)
+
+    if effective_min_score > 0:
+        results, dropped_below = _filter_hits_by_min_score(results, effective_min_score)
+        if diagnostics is not None:
+            diagnostics["min_score"] = effective_min_score
+            if dropped_below:
+                filtered = diagnostics.setdefault("filtered", {})
+                if isinstance(filtered, dict):
+                    filtered["below_min_score"] = dropped_below
+            diagnostics["abstained"] = len(results) == 0
 
     return _apply_budget(results, params)
 

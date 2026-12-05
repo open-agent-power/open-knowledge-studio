@@ -73,10 +73,14 @@ def _files_snapshot(root: Path, pattern: str) -> str:
     return hashlib.sha256(json.dumps(files, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def _comparison_context(root: Path, backend: str | None) -> dict[str, str]:
+def _comparison_context(root: Path, backend: str | None, *, min_score: float | None = None) -> dict[str, str]:
     params = dict(load_recall_params(root=root))
     selected = backend or params.pop("search_backend", "fts5")
     params.pop("search_backend", None)
+    if min_score is not None:
+        if isinstance(min_score, bool) or not isinstance(min_score, (int, float)) or not math.isfinite(float(min_score)) or float(min_score) < 0:
+            raise ValueError("min_score must be a non-negative finite number")
+        params["recall_min_score"] = float(min_score)
     return {
         "schema_version": CONTEXT_SCHEMA,
         "settings_sha256": _files_snapshot(root / "settings", "*"),
@@ -157,7 +161,8 @@ def _case_metrics(slugs: list[str], relevant: set[str], forbidden: set[str]) -> 
 
 
 def run_evaluation(dataset_path: str | Path, output_path: str | Path, *, limit: int = 5,
-                   search_backend: str | None = None, split: str | None = None, progress=None) -> dict[str, Any]:
+                   search_backend: str | None = None, split: str | None = None,
+                   min_score: float | None = None, progress=None) -> dict[str, Any]:
     if limit < 5:
         raise ValueError("limit must be >= 5 so recall_at_5 and ndcg_at_5 stay meaningful")
     dataset_path = Path(dataset_path).expanduser().resolve()
@@ -182,7 +187,7 @@ def run_evaluation(dataset_path: str | Path, output_path: str | Path, *, limit: 
     ):
         raise ValueError("Evaluation output must not overwrite the dataset or persistent KB inputs")
     dataset_sha = _sha256(dataset_path)
-    context = _comparison_context(root, search_backend)
+    context = _comparison_context(root, search_backend, min_score=min_score)
     before = _kb_snapshot(root)
     cases: list[dict[str, Any]] = []
     latencies: list[float] = []
@@ -191,6 +196,9 @@ def run_evaluation(dataset_path: str | Path, output_path: str | Path, *, limit: 
     # checkpoint on close are per-backend costs; paying them per case is what
     # made a 400 ms case on Windows.
     shared_backend = get_backend(context["backend"], root=root)
+    recall_kwargs: dict[str, Any] = {}
+    if min_score is not None:
+        recall_kwargs["min_score"] = float(min_score)
     for case in evaluation_cases:
         started = time.perf_counter()
         hits = recall_knowledge(
@@ -199,6 +207,7 @@ def run_evaluation(dataset_path: str | Path, output_path: str | Path, *, limit: 
             explain=True, type_filter=case.get("type_filter"),
             search_backend=context["backend"],
             backend=shared_backend,
+            **recall_kwargs,
         )
         latency_ms = (time.perf_counter() - started) * 1000
         latencies.append(latency_ms)
@@ -228,7 +237,7 @@ def run_evaluation(dataset_path: str | Path, output_path: str | Path, *, limit: 
     after = _kb_snapshot(root)
     if before != after:
         raise RuntimeError("Recall evaluation mutated persistent knowledge-base state")
-    if dataset_sha != _sha256(dataset_path) or context != _comparison_context(root, search_backend):
+    if dataset_sha != _sha256(dataset_path) or context != _comparison_context(root, search_backend, min_score=min_score):
         raise RuntimeError("Evaluation dataset, configuration or code changed during the run")
     aggregate = {}
     for name in sorted(QUALITY_METRICS | (AUDIT_METRICS if is_v2 else set())):
