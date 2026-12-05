@@ -6,13 +6,40 @@ import json
 import os
 import shutil
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import tempfile
 from oks_connector._shared import _fsync_dir, sha256_file
 from oks_connector.constants import SCHEMA_VERSION, RAW_V2_VERSION
 from oks_connector.route import is_url
+
+
+def _resolve_bundle_file(
+    bundle: Path, relative: object, *, base_dir: Path | None = None
+) -> Path | None:
+    """Resolve a bundle-internal regular file, rejecting traversal and symlinks."""
+    if not isinstance(relative, str) or not relative or "\\" in relative or "\x00" in relative:
+        return None
+    posix = PurePosixPath(relative)
+    if posix.is_absolute() or Path(relative).is_absolute():
+        return None
+    bundle_root = bundle.resolve()
+    anchor = (base_dir or bundle).resolve()
+    if not anchor.is_relative_to(bundle_root):
+        return None
+    candidate = anchor / relative
+    resolved = candidate.resolve(strict=False)
+    if not resolved.is_relative_to(bundle_root):
+        return None
+    current = bundle_root
+    for part in resolved.relative_to(bundle_root).parts:
+        current = current / part
+        if current.is_symlink():
+            return None
+    if candidate.is_symlink() or not resolved.is_file():
+        return None
+    return resolved
 
 
 def validate_bundle(bundle: Path) -> dict[str, Any]:
@@ -68,8 +95,8 @@ def validate_bundle(bundle: Path) -> dict[str, Any]:
                 errors.append(f"evidence.jsonl第{line_number}行缺少kind或method")
             if not isinstance(evidence.get("locator"), dict):
                 errors.append(f"evidence.jsonl第{line_number}行缺少locator")
-            asset = evidence.get("locator", {}).get("asset")
-            if asset and not (bundle / asset).is_file():
+            asset = evidence.get("locator", {}).get("asset") if isinstance(evidence.get("locator"), dict) else None
+            if asset and _resolve_bundle_file(bundle, asset) is None:
                 errors.append(f"evidence.jsonl第{line_number}行引用不存在资产：{asset}")
     if quality:
         expected = quality.get("evidence_count")
@@ -119,7 +146,7 @@ def validate_bundle(bundle: Path) -> dict[str, Any]:
         for reference in markdown_asset_references(markdown_path.read_text(encoding="utf-8")):
             if is_url(reference):
                 continue
-            if not (markdown_path.parent / reference).is_file():
+            if _resolve_bundle_file(bundle, reference, base_dir=markdown_path.parent) is None:
                 errors.append(f"{markdown_path.name}引用不存在资产：{reference}")
     report = {
         "valid": not errors,
@@ -152,15 +179,32 @@ def _read_json_object(path: Path) -> dict[str, Any]:
 
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    import tempfile as _tmp
-    with _tmp.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
-                                 prefix=f".{path.name}.", dir=path.parent,
-                                 delete=False) as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(Path(handle.name), path)
-    _fsync_dir(path.parent)
+    existing_mode: int | None = None
+    try:
+        existing_mode = path.stat().st_mode & 0o777
+    except OSError:
+        pass
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            if existing_mode is not None:
+                os.chmod(tmp_path, existing_mode)
+            else:
+                umask = os.umask(0o077)
+                os.umask(umask)
+                os.chmod(tmp_path, 0o666 & ~umask)
+        except OSError:
+            pass
+        os.replace(tmp_path, path)
+        _fsync_dir(path.parent)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _source_snapshot(bundle: Path, metadata: dict[str, Any], explicit_source: Path | None = None) -> Path:
@@ -329,10 +373,10 @@ def validate_bundle_v2(bundle: Path) -> dict[str, Any]:
             if not isinstance(item, dict):
                 errors.append("source entry must be an object")
                 continue
-            path = bundle / str(item.get("path", ""))
-            if not path.is_file():
+            resolved_source = _resolve_bundle_file(bundle, item.get("path"))
+            if resolved_source is None:
                 errors.append(f"missing source entity: {item.get('path')}")
-            elif item.get("sha256") != sha256_file(path):
+            elif item.get("sha256") != sha256_file(resolved_source):
                 errors.append(f"source hash mismatch: {item.get('path')}")
             if item.get("snapshot_kind", "content") not in {"content", "reference"}:
                 errors.append(f"invalid source snapshot_kind: {item.get('snapshot_kind')}")

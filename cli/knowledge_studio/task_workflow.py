@@ -570,13 +570,19 @@ def overview(root, task_id):
     tasks._id(task_id)
     folder = tasks._inside(root, '.oks/workflow-runs')
     runs, connections, drafts, threads, groups = [], [], {}, {}, {}
-    promotions, rejections = draft_review.promotions(root), _rejections(root)
+    promotions = None
+    rejections = None
     unreadable = 0
-    for path in sorted(folder.glob('*.json'))[:MAX_RUNS]:
+    matched_runs = 0
+    run_paths = sorted(folder.glob('*.json')) if folder.is_dir() else []
+    for path in run_paths:
         try:
             value = tasks._read(path)
             if value.get('task_id') != task_id:
                 continue
+            matched_runs += 1
+            if matched_runs > MAX_RUNS:
+                break
             row = {k: value.get(k) for k in ('run_id', 'host', 'phase', 'status', 'updated_at', 'artifacts', 'draft_path', 'thread_id', 'warning', 'learning_status', 'task_revision')}
             row['role'] = 'main' if value.get('child_id') == 'main' else 'collaborator'
             connection_only = not value.get('artifacts') and not value.get('draft_paths') and not value.get('return_events') and not value.get('thread_id') and value.get('status') == 'working'
@@ -587,6 +593,9 @@ def overview(root, task_id):
             for relative in value.get('draft_paths', []):
                 if not re.fullmatch(r'drafts/task-learning-[0-9a-f]{28}\.md', relative):
                     continue
+                if promotions is None:
+                    promotions = draft_review.promotions(root)
+                    rejections = _rejections(root)
                 target = tasks._inside(root, relative)
                 source = {key: value.get(key) for key in ('task_id', 'agreement_sha256', 'artifacts')}
                 if target.is_file():
@@ -623,7 +632,7 @@ def overview(root, task_id):
                 key = hashlib.sha256(json.dumps([source.get('task_id'), source.get('agreement_sha256'), sorted(source.get('artifacts') or [], key=lambda ref:ref['path'])], sort_keys=True).encode()).hexdigest()[:20]
                 group = groups.setdefault(key, {'group_id': key, 'title': '本次产物的学习建议', 'variants': {}})
                 group['variants'][relative] = item
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
             unreadable += 1
             continue
     learning_groups = [{**group, 'variants': list(group['variants'].values())} for group in groups.values()]
