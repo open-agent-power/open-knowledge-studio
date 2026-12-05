@@ -1,1 +1,1 @@
-location.replace(location.pathname === "/versions" ? "/#tab=learning&view=skills" : "/#tab=learning&view=statistics");
+location.replace("/" + location.search + (location.hash || "#tab=learning&view=graph"));

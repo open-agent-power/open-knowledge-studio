@@ -317,10 +317,15 @@ export function createDraftReader({
     if (!data) return;
     const writable =
       state.context?.local_edit === true && data.kind === "drafts";
+    const hasAgent = Boolean(agentId());
+    const canCompose = writable && (hasAgent || ownsDraft());
     const blocked = busy || Boolean(state.saving);
-    input.disabled = !writable || blocked;
-    allowEdit.disabled = !writable || blocked;
-    attach.disabled = !writable || blocked || buffer().reading > 0;
+    input.disabled = !canCompose || blocked;
+    allowEdit.disabled = !canCompose || blocked;
+    attach.disabled = !canCompose || blocked || buffer().reading > 0;
+    input.placeholder = !writable || hasAgent || ownsDraft()
+      ? "对这份草稿有什么意见？"
+      : "连接负责 Agent 后可在此留言协作";
     send.disabled =
       !writable ||
       blocked ||
@@ -344,7 +349,7 @@ export function createDraftReader({
           }[agent.state] || `${agent.label} 已连接`
         : agentId()
           ? "负责 Agent 未连接，留言将保存并等待接手"
-          : "尚未登记负责 Agent，暂时无法发送留言";
+          : "尚未登记负责 Agent（可通过 oks mail register 连接会话），当前可直接确认入库或不收录";
     connection.title = agent?.error || "";
   }
   function renderUploads() {
@@ -643,7 +648,7 @@ export function createDraftReader({
   }
   function paint() {
     const position = body.scrollTop;
-    title.textContent = data.title.replace(/\.md$/i, "") + ".md";
+    title.textContent = data.title;
     renderStatus();
     renderSteps();
     renderArticle();

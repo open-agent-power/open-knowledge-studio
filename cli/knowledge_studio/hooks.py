@@ -88,7 +88,7 @@ def _bake_codex_lifecycle_hooks(root: Path) -> None:
         for marker in markers:
             updated = updated.replace(marker, baked)
         if updated != text:
-            dest.write_text(updated, encoding="utf-8")
+            store._atomic_write(dest, updated)
 
 
 def _hook_command_matches_script(
@@ -279,7 +279,7 @@ def _ensure_recall_scripts(root: Path, hooks_dir: Path | None = None) -> list[st
             text = dest.read_text(encoding="utf-8").replace(
                 '"${OKS_PYTHON:-python3}"', baked
             )
-            dest.write_text(text, encoding="utf-8")
+            store._atomic_write(dest, text)
         dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         created.append(name)
     return created
@@ -581,21 +581,16 @@ def _validate_hook_recall_response(data: object) -> Optional[dict]:
 def _hook_recall_script() -> Path:
     """Locate the recall hook engine.
 
-    Installed wheels ship it under ``knowledge_studio/_assets/hooks/``. In a
-    source checkout that directory only exists after ``bundle_assets.py`` runs,
-    so fall back to the single-source ``assets/hooks/`` tree — otherwise the
-    hook bridge answers ``hook_script_unavailable`` even though the very same
-    script is right there and ``oks hook install`` would happily copy it.
+    Prefer ``_asset_source()`` so source checkouts and editable installs read the
+    live ``assets/hooks/`` tree rather than a stale ``_assets/`` copy, while
+    installed wheels still resolve their own packaged ``_assets/hooks/``.
     """
-    packaged = Path(__file__).resolve().parent / "_assets" / "hooks" / "user-prompt-recall.py"
-    if packaged.is_file():
-        return packaged
     base = _asset_source()
     if base is not None:
         source = base / "hooks" / "user-prompt-recall.py"
         if source.is_file():
             return source
-    return packaged
+    return Path(__file__).resolve().parent / "_assets" / "hooks" / "user-prompt-recall.py"
 
 
 def _run_hook_recall(

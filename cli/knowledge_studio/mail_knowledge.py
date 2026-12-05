@@ -938,8 +938,7 @@ def _backup(root: Path, relative: str, payload: bytes) -> Path:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     flat = relative.replace("\\", "/").replace("/", "__")
     target = root / BACKUP_DIR / f"{flat}.{stamp}.bak"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(payload)
+    store._atomic_write(target, payload)
     return target
 
 
@@ -984,15 +983,7 @@ def set_enabled(root: Path, relative: str, enabled: bool) -> dict:
 
     updated = f"---{new_front}---{parts[2]}"
     backup = _backup(root, relative, original)
-
-    handle, temp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".oks-toggle-", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(updated.encode("utf-8"))
-        os.replace(temp_name, path)
-    except OSError:
-        Path(temp_name).unlink(missing_ok=True)
-        raise
+    store._atomic_write(path, updated.encode("utf-8"))
 
     return {
         "schema": "mail.knowledge-toggle.v1",

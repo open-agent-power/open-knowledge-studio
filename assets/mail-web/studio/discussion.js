@@ -49,13 +49,71 @@ export function createDiscussionView({ dom, state, actions, api, model }) {
     stage.append(canvas, detail, tools);
     $("content").append(stage);
     let currentFrame = state.view;
-    const graph = createSvgGraph(canvas, tools, (node) => {
-      detail.replaceChildren(el("strong", null, node.title));
-      if (node.text) detail.append(el("p", null, node.text));
+    const closeDetail = () => {
+      if (actions.canLeave?.() === false) return false;
+      detail.hidden = true;
+      detail.replaceChildren();
+      return true;
+    };
+    detail.onkeydown = (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeDetail();
+      }
+    };
+    const renderNodeDetail = (node, editing = false) => {
+      if (!editing && actions.canLeave?.() === false) return;
       const file = currentFrame.files?.[node.path];
+      const canEdit = Boolean(
+        typeof file?.text === "string" &&
+        !currentFrame.read_only &&
+        actions.writable?.() &&
+        ["discuss", "goal"].includes(file.kind),
+      );
+      const head = el("div", "graph-detail-head"),
+        headActions = el("div", "graph-detail-actions"),
+        closeBtn = button("×", () => void closeDetail());
+      closeBtn.setAttribute("aria-label", "关闭讨论详情");
+      closeBtn.title = "关闭";
+      if (canEdit && !editing) {
+        headActions.append(button("编辑", () => renderNodeDetail(node, true), "soft"));
+      }
+      headActions.append(closeBtn);
+      head.append(el("strong", null, node.title), headActions);
+      detail.replaceChildren(head);
+      if (editing && canEdit) {
+        const editor = el("textarea");
+        editor.value = file.text;
+        editor.setAttribute("aria-label", "讨论 Markdown");
+        editor.oninput = () => {
+          state.dirty = editor.value !== file.text;
+        };
+        const saveBtn = button("保存", async () => {
+          if (state.saving) return;
+          saveBtn.disabled = cancelBtn.disabled = editor.readOnly = true;
+          const ok = await actions.saveDocument(file, editor.value);
+          if (!ok) {
+            saveBtn.disabled = cancelBtn.disabled = editor.readOnly = false;
+            editor.focus();
+          }
+        }, "soft");
+        const cancelBtn = button("取消", () => {
+          if (state.saving) return;
+          state.dirty = false;
+          actions.status?.("");
+          renderNodeDetail(node, false);
+        }, "soft");
+        const bar = el("div", "graph-detail-actions");
+        bar.append(saveBtn, cancelBtn);
+        detail.append(el("span", "tiny", file.path), editor, bar);
+        detail.hidden = false;
+        editor.focus?.();
+        return;
+      }
+      if (node.text) detail.append(el("p", null, node.text));
       if (typeof file?.text === "string") {
         detail.append(el("span", "tiny",
-          currentFrame.read_only ? "历史快照 · 只读" : "当前文件 · 只读"));
+          currentFrame.read_only ? "历史快照 · 只读" : canEdit ? "当前文件 · 可编辑" : "当前文件 · 只读"));
         if (typeof file.body_html === "string") {
           const body = el("article", "discussion-history-body markdown-body");
           body.innerHTML = file.body_html;
@@ -64,7 +122,11 @@ export function createDiscussionView({ dom, state, actions, api, model }) {
       }
       if (node.path) detail.append(el("code", null, node.path));
       detail.hidden = false;
-    }, { button });
+    };
+    const graph = createSvgGraph(canvas, tools, (node) => renderNodeDetail(node, false), {
+      button,
+      onBackground: () => void closeDetail(),
+    });
     const display = (view) => {
       currentFrame = view;
       const data = model.graph(view, true);

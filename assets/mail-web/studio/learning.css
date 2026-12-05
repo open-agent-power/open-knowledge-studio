@@ -91,8 +91,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0;
-  height: calc(100dvh - 190px);
-  min-height: 400px;
+  height: calc(100dvh - 196px - var(--onboarding-offset, 0px));
+  min-height: 360px;
 }
 .knowledge-map.with-detail {
   grid-template-columns: minmax(0, 1fr) 380px;
@@ -186,7 +186,7 @@
 .knowledge-body :is(th,td) { padding: 9px 12px; border: 1px solid var(--line); text-align: left; white-space: nowrap; }
 .knowledge-body th { background: var(--soft); font-weight: 600; }
 .knowledge-body a { color: #4264a3; text-underline-offset: 3px; }
-.knowledge-body .md-ref { color: #4264a3; }
+.knowledge-body .md-ref { color: #4264a3; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .knowledge-body .knowledge-image > a { background: var(--soft); }
 .knowledge-body .knowledge-image img { min-height: 0; }
 .knowledge-body .image-caption { color: #66748b; }
@@ -325,8 +325,15 @@
   gap: 8px;
   margin-bottom: 12px;
   flex-wrap: wrap;
+  align-items: center;
 }
-.file-tools input {
+.file-tools label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.file-tools input:not([type="checkbox"]) {
   min-width: 120px;
   flex: 1;
   padding: 7px;

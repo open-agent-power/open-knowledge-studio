@@ -127,7 +127,7 @@
 .mindmap-canvas {
   position: relative;
   overflow: auto;
-  max-height: calc(100vh - 275px);
+  max-height: calc(100dvh - 285px - var(--onboarding-offset, 0px));
   min-height: 360px;
   padding: 16px;
 }

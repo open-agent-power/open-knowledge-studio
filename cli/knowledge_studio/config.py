@@ -9,10 +9,25 @@ when an older config is read and saved.
 """
 from __future__ import annotations
 
+import contextlib
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
 from typing import Any
+
+_KB_ROOT_OVERRIDE: ContextVar[Path | None] = ContextVar("oks_kb_root_override", default=None)
+
+
+@contextlib.contextmanager
+def kb_root_context(root: Path | str):
+    """Thread- and task-isolated KB root override without mutating os.environ."""
+    resolved = Path(root).expanduser().resolve()
+    token = _KB_ROOT_OVERRIDE.set(resolved)
+    try:
+        yield resolved
+    finally:
+        _KB_ROOT_OVERRIDE.reset(token)
 
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -59,7 +74,7 @@ def load_config() -> dict[str, Any]:
     if not path.exists():
         return dict(DEFAULT_CONFIG)
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except json.JSONDecodeError as e:
         raise ValueError(
@@ -77,10 +92,13 @@ def save_config(config: dict[str, Any]) -> None:
     import tempfile
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, 0o600)
         os.replace(tmp, path)
         # Directory fsync persists the rename itself; without it a crash can
         # leave the file missing even though its contents reached the disk.
@@ -138,6 +156,7 @@ def get_kb_root() -> Path:
     """Get the knowledge base root path (single source of truth).
 
     Priority:
+    0. Active kb_root_context() override (thread/coroutine-local)
     1. OKS_ROOT env var
     2. ~/.oks/config.json → knowledge_base_path
     3. Current working directory
@@ -145,6 +164,10 @@ def get_kb_root() -> Path:
     A corrupt config warns on stderr and falls back to cwd instead of
     raising, matching the historical store.repo_root() behavior.
     """
+    override = _KB_ROOT_OVERRIDE.get()
+    if override is not None:
+        return override
+
     env_root = os.environ.get("OKS_ROOT")
     if env_root:
         root = Path(env_root).expanduser().resolve()

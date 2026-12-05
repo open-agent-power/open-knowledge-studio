@@ -190,7 +190,7 @@ def fs_overview(
 @fs_app.command("find")
 def fs_find(
     query: str = typer.Argument(..., help="Case-insensitive literal query."),
-    under: str = typer.Option(..., "--under", help="Directory oks:// URI."),
+    under: str = typer.Option("oks://", "--under", help="Directory oks:// URI (default: oks://)."),
     max_results: int = typer.Option(
         50, "--max-results", help="Maximum matches (1..200)."
     ),

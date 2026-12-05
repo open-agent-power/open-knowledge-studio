@@ -110,12 +110,20 @@ def wiki_create(
     page_type: str = typer.Option("concept", "--type", help="concept/strategy/anti-pattern"),
     area: str = typer.Option(..., "--area", help="Canonical domain ID; see oks wiki domains"),
     importance: float = typer.Option(0.5, "--importance", help="0.0-1.0"),
-    content: str = typer.Option("", "--content", help="Page body (or pipe via stdin)"),
+    content: str = typer.Option("", "--content", "--body", help="Page body (or pipe via stdin)"),
+    tag: list[str] = typer.Option([], "--tag", help="Tag value (repeatable)"),
+    tags: str = typer.Option("", "--tags", help="Comma-separated tags"),
 ):
     """Create a new wiki page."""
     import sys
     if not content and not sys.stdin.isatty():
         content = sys.stdin.read()
+
+    merged_tags: list[str] = []
+    for item in [*tag, *(t.strip() for t in tags.split(",") if t.strip())]:
+        cleaned = item.strip()
+        if cleaned and cleaned not in merged_tags:
+            merged_tags.append(cleaned)
 
     from knowledge_studio.knowledge_policy import validate_classification
     try:
@@ -126,10 +134,11 @@ def wiki_create(
             wiki_type=wiki_type,
             area=area,
             importance=importance,
+            tags=merged_tags or None,
             enforce_classification=True,
         )
     except ValueError as e:
-        console.print(f"[red]{e}[/red]")
+        console.print(f"[red]{str(e).removesuffix('; candidate retained.')}[/red]")
         raise typer.Exit(1)
     console.print(f"[green]Created:[/green] {path}")
 
@@ -291,9 +300,9 @@ def wiki_export(
         out_meta["type"] = wtype
         out_meta["concept-id"] = f"{wtype}/{slug}"
         out_dir = output / wtype
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / f"{slug}.md").write_text(
-            frontmatter.dumps(frontmatter.Post(body, **out_meta))
+        store._atomic_write(
+            out_dir / f"{slug}.md",
+            frontmatter.dumps(frontmatter.Post(body, **out_meta)),
         )
         by_type.setdefault(wtype, []).append(slug)
         n += 1
@@ -302,8 +311,9 @@ def wiki_export(
         return
     # Per-type index.md (OKF reserved file)
     for wtype, slugs in by_type.items():
-        (output / wtype / "index.md").write_text(
-            f"# {wtype}\n\n" + "\n".join(f"- [{s}](./{s})" for s in slugs) + "\n"
+        store._atomic_write(
+            output / wtype / "index.md",
+            f"# {wtype}\n\n" + "\n".join(f"- [{s}](./{s})" for s in slugs) + "\n",
         )
     # Top-level index.md + log.md (OKF reserved files)
     lines = [f"# Exported Wiki ({fmt})", "", f"{n} pages exported from `wiki/`.", ""]
@@ -311,9 +321,10 @@ def wiki_export(
         lines.append(f"## {wtype} ({len(slugs)})")
         lines += [f"- [{s}](./{wtype}/{s})" for s in slugs]
         lines.append("")
-    (output / "index.md").write_text("\n".join(lines))
-    (output / "log.md").write_text(
-        "# Log\n\nOne-way snapshot export. See the source instance's git history for the full change log.\n"
+    store._atomic_write(output / "index.md", "\n".join(lines))
+    store._atomic_write(
+        output / "log.md",
+        "# Log\n\nOne-way snapshot export. See the source instance's git history for the full change log.\n",
     )
     console.print(
         f"[green]Exported {n} pages to {output}[/green] [dim](format={fmt}; "

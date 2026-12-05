@@ -498,12 +498,21 @@ def write_message(
         "notify": bool(notify),
         "session_policy": session_policy if session_policy in {"next_prompt", "wait", "notify"} else "next_prompt",
     }
-    title_line = title.strip() or "(no title)"
+    body_str = str(body)
+    title_line = title.strip()
+    if not title_line:
+        stripped_body = body_str.lstrip()
+        heading_match = re.match(r"^#\s+(.+?)\s*#*(?:\r?\n|$)", stripped_body)
+        if heading_match and heading_match.group(1).strip():
+            title_line = heading_match.group(1).strip()
+            body_str = stripped_body[heading_match.end():].lstrip("\r\n")
+        else:
+            title_line = "(no title)"
     if encoded_agreement is not None:
         # Mail has a line-oriented frontmatter parser; base64 keeps embedded
         # YAML delimiters and newlines from truncating the canonical message.
         meta["handoff_agreement_b64"] = encoded_agreement
-    content = _frontmatter(meta) + "\n\n# " + title_line + "\n\n" + str(body).rstrip() + "\n"
+    content = _frontmatter(meta) + "\n\n# " + title_line + "\n\n" + body_str.rstrip() + "\n"
     path = canonical_path(root, message_id)
     store._atomic_write(path, content)
     for recipient in resolved:

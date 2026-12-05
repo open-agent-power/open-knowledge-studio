@@ -4,8 +4,8 @@
   --draft-muted: #62728b;
   --draft-accent: #4d6ab0;
   position: relative;
-  height: calc(100dvh - 146px);
-  min-height: 480px;
+  height: calc(100dvh - 156px - var(--onboarding-offset, 0px));
+  min-height: 400px;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -123,11 +123,11 @@
 .draft-reader {
   position: absolute;
   z-index: 1;
-  top: 20px;
-  right: 20px;
-  width: min(460px, calc(100% - 40px));
-  height: calc(100% - 40px);
-  max-height: 760px;
+  top: 16px;
+  right: 16px;
+  width: min(460px, calc(100% - 32px));
+  height: calc(100% - 72px);
+  max-height: 740px;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -147,7 +147,8 @@
   inset: 0;
   margin: auto;
   width: min(760px, calc(100vw - 32px));
-  height: min(880px, calc(100dvh - 32px));
+  height: min(720px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
   min-height: 0;
   padding: 0;
 }
@@ -160,6 +161,9 @@
   height: 100%;
   max-height: none;
   border-radius: inherit;
+}
+.learning-draft-review .draft-reader-header {
+  display: block;
 }
 .draft-reader-header {
   flex: none;
@@ -183,9 +187,11 @@
   color: #253249;
 }
 .draft-close {
-  min-width: 40px;
-  min-height: 32px;
-  padding: 4px;
+  min-width: 44px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
   color: var(--draft-muted);
   font-size: 12px;
 }

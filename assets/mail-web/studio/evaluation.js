@@ -58,6 +58,12 @@ export function createEvaluationView({ dom, state, actions, api }) {
         datasets.append(
           new Option(`${d.title} · ${d.case_count ?? "—"}`, d.id),
         );
+      if (!catalog.datasets.length) {
+        const emptyOpt = new Option("暂无评测数据集", "");
+        emptyOpt.disabled = true;
+        datasets.append(emptyOpt);
+        datasets.disabled = true;
+      }
       if (!catalog.datasets.some((d) => d.id === selectedDataset))
         selectedDataset = catalog.datasets[0]?.id || "";
       datasets.value = selectedDataset;
@@ -195,6 +201,14 @@ export function createEvaluationView({ dom, state, actions, api }) {
               job.id,
             ),
           );
+        if (!mainSelect.options.length) {
+          mainSelect.append(new Option("暂无运行记录", ""));
+          mainSelect.disabled = true;
+          baselineSelect.disabled = true;
+        } else {
+          mainSelect.disabled = false;
+          baselineSelect.disabled = false;
+        }
         if (
           !runs.some((r) => r.id === selectedRun) &&
           !attempts.some((j) => j.id === selectedRun)

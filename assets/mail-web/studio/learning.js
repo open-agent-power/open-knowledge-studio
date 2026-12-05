@@ -11,6 +11,7 @@ export function createLearningView({ dom, state, actions, api, settingsView }) {
     const bar = el("div", "toolbar"),
       nav = el("div", "seg");
     // Old routes resolve into the same graph; there is no duplicate category UI.
+    if (state.learn === "file") state.learn = "files";
     if (!["settings", "evaluation", "files"].includes(state.learn))
       state.learn = "graph";
     for (const [id, label] of [

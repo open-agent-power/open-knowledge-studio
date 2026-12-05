@@ -17,14 +17,33 @@ Adapted: tree-node → markdown-node（## heading 切分, column weights).
 """
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import os
 import re
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
 from . import SearchHit
+
+_db_lock_guard = threading.Lock()
+_db_locks: dict[str, threading.RLock] = {}
+
+
+@contextlib.contextmanager
+def _db_thread_lock(db_path: str):
+    """Serialize same-process WAL/schema init and writes per SQLite file."""
+    if not db_path or db_path == ":memory:":
+        yield
+        return
+    key = os.path.normcase(os.path.abspath(db_path))
+    with _db_lock_guard:
+        lock = _db_locks.setdefault(key, threading.RLock())
+    with lock:
+        yield
 
 # ── Markdown 解析（CV from TreeSearch parse_md_node_text）──
 
@@ -38,11 +57,12 @@ _FTS5_OPERATORS = {"AND", "OR", "NOT", "NEAR"}
 _DEFAULT_WEIGHTS = {"title": 5.0, "body": 1.0, "tags": 3.0, "code_blocks": 0.5}
 
 
+@functools.lru_cache(maxsize=1)
 def _check_fts5() -> bool:
     """检测当前 SQLite 是否支持 FTS5（CPython 多数发行版自带，但部分精简版没有）。"""
     try:
-        c = sqlite3.connect(":memory:")
-        c.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+        with contextlib.closing(sqlite3.connect(":memory:")) as c:
+            c.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
         return True
     except sqlite3.OperationalError:
         return False
@@ -177,11 +197,21 @@ class FTS5Backend:
             # Create only the local derived-state directory before opening it.
             os.makedirs(os.path.dirname(os.path.abspath(self._db_path)), exist_ok=True)
         self._weights = {**_DEFAULT_WEIGHTS, **(weights or {})}
-        self._conn = sqlite3.connect(self._db_path)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._use_fts5 = _check_fts5()
-        self._init_db()
+        with _db_thread_lock(self._db_path):
+            self._conn = sqlite3.connect(self._db_path, timeout=30.0)
+            try:
+                self._conn.execute("PRAGMA busy_timeout=30000")
+                if self._db_path != ":memory:":
+                    mode_row = self._conn.execute("PRAGMA journal_mode").fetchone()
+                    if not mode_row or str(mode_row[0]).lower() != "wal":
+                        self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+                self._init_db()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    self._conn.close()
+                raise
         # Explicit overrides apply to this instance while its source is unchanged.
         self._source_fingerprint: str | None = None
 
@@ -334,7 +364,7 @@ class FTS5Backend:
             if isinstance(tags, list):
                 tags = " ".join(str(t) for t in tags)
 
-            front, md_body, code = _parse_md(f"{title}\n\n{body}")
+            front, md_body, code = _parse_md(body)
             abstract = _extract_abstract(md_body, page.get("abstract"))
             capability = " ".join(str(page.get(k) or "") for k in
                                   ("skill_id", "skill_description", "skill_category")) if page.get("artifact_kind") == "skill" else ""
@@ -422,7 +452,7 @@ class FTS5Backend:
         wiki_dir = os.path.join(root or ".", "wiki")
         if not os.path.isdir(wiki_dir):
             return hashlib.md5().hexdigest()
-        h = hashlib.md5()
+        h = hashlib.md5(b"abstract-v2\n")
         for dirpath, _, filenames in os.walk(wiki_dir):
             for fn in sorted(filenames):
                 if not fn.endswith(".md"):
@@ -615,6 +645,12 @@ class FTS5Backend:
             self._conn.close()
         except Exception:
             pass
+
+    def __enter__(self) -> FTS5Backend:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
 
     def __del__(self):
         try:

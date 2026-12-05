@@ -20,11 +20,31 @@ def is_source_material(meta: dict) -> bool:
     return (meta.get("content_role") == "source_material"
             or meta.get("source_type") == "local-ocr-import")
 
+_DOMAIN_HINTS = {
+    "python": "computing", "js": "computing", "javascript": "computing",
+    "typescript": "computing", "rust": "computing", "go": "computing",
+    "java": "computing", "sql": "computing", "database": "computing",
+    "db": "computing", "backend": "computing", "frontend": "computing",
+    "web": "computing", "api": "computing", "ai": "computing",
+    "ml": "computing", "llm": "computing", "agent": "computing",
+    "retrieval": "computing", "search": "computing", "git": "computing",
+    "cli": "computing", "linux": "computing", "cloud": "computing",
+    "devops": "engineering", "infra": "engineering", "architecture": "engineering",
+    "testing": "engineering", "qa": "engineering", "ci": "engineering",
+    "auth": "security", "crypto": "security",
+}
+
+
 def validate_classification(area, wiki_type, *, skill: bool = False) -> tuple[str, str]:
     if not isinstance(area, str) or not area.strip():
         raise ValueError("Knowledge domain is required. Set draft_area or review with --area; candidate retained.")
     if area not in DOMAIN_LABELS and not (skill and area == "skills"):
-        raise ValueError(f"Unknown knowledge domain: {area!r}. Use a canonical ID from oks wiki domains; candidate retained.")
+        suggestion = _DOMAIN_HINTS.get(area.strip().lower())
+        hint = f" Did you mean '{suggestion}'?" if suggestion else ""
+        raise ValueError(
+            f"Unknown knowledge domain: {area!r}.{hint} "
+            f"Use a canonical ID from `oks wiki domains` (e.g. computing, engineering, security, science); candidate retained."
+        )
     if not isinstance(wiki_type, str) or wiki_type not in TYPE_DIRS:
         raise ValueError("Wiki type is required: concept, strategy, anti-pattern. Set draft_type or review with --type; candidate retained.")
     return area, TYPE_DIRS[wiki_type]

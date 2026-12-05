@@ -16,7 +16,13 @@ const MailViewModel=(()=>{
   runtime.forEach(a=>{const id=agent(a.agent_id);rows.set(id,{...(rows.get(id)||{id,title:id,role:'有可见通信记录，职责档案未记录'}),runtime:a});});
   return [...rows.values()];
  }
- function overview(item){const latest=item.latest||{};return {...item,id:item.thread_id,change:(labels[latest.record_kind]||latest.record_kind||'消息')+' · '+short(latest.title||latest.preview,70),status:labels[latest.record_kind]||'消息',tone:latest.record_kind==='blocked'?'amber':latest.record_kind==='result'?'blue':'',source_message_id:latest.message_id};}
+ function overview(item){
+  const latest=item.latest||{};
+  const clean=v=>String(v||'').replace(/[`#*>\[\]]+/g,' ').replace(/\s+/g,' ').trim();
+  const itemTitle=clean(item.title),latestPreview=clean(latest.preview),latestTitle=clean(latest.title);
+  const sub=latestPreview&&latestPreview!==itemTitle?latestPreview:(latestTitle&&latestTitle!==itemTitle?latestTitle:(latest.from?agent(latest.from)+' → '+(latest.to||[]).join('、'):labels[latest.record_kind]||'消息'));
+  return {...item,id:item.thread_id,change:short(sub,68),status:labels[latest.record_kind]||'消息',tone:latest.record_kind==='blocked'?'amber':latest.record_kind==='result'?'blue':'',source_message_id:latest.message_id};
+ }
  function thread(data){
   const messages=(data.messages||[]).map(m=>({...m,actor:agent(m.from),type:m.record_kind||'message',id:m.message_id}));
   const events=messages.filter(m=>keyKinds.has(m.type));const latest=messages.at(-1);const observation=data.observation||{};

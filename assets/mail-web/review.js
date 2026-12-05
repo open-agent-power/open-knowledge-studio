@@ -62,7 +62,7 @@ async function applyReviewRoute() {
   document.querySelector('.intro>p:last-of-type').textContent=draftParam?'阅读内容和来源，确认后加入知识库。':'选择使用范围后读取，批准仅对该范围生效。';
   document.querySelector('.page-footer').hidden=!selected;
   document.querySelector('.page-footer p').textContent=draftParam?'加入后可被当前知识库的后续查询使用。':'批准、分享和加入知识库分别确认。';
-  const back=document.querySelector('.page-footer a');back.href=OksNavigation.origin||reviewUrl(null);back.textContent=OksNavigation.origin?.startsWith('/tasks')?'← 返回本次目标':'← 全部建议';
+  const back=document.querySelector('.page-footer a');back.href=OksNavigation.origin||reviewUrl(null);back.textContent=OksNavigation.origin?(OksNavigation.origin.startsWith('/tasks')?'← 返回本次目标':'← 返回来源页面'):'← 全部建议';
   $('draftPreview').replaceChildren();$('promoteHandoff').hidden=true;$('draftStatus').textContent=$('promoteStatus').textContent='';
   updateDraftControls();renderInbox();
   if(draftParam){$('draftPath').value=draftParam;await loadDraft(draftParam);}else $('draftPath').value='';

@@ -191,39 +191,40 @@ def run_evaluation(dataset_path: str | Path, output_path: str | Path, *, limit: 
     # checkpoint on close are per-backend costs; paying them per case is what
     # made a 400 ms case on Windows.
     shared_backend = get_backend(context["backend"], root=root)
-    for case in evaluation_cases:
-        started = time.perf_counter()
-        hits = recall_knowledge(
-            query=str(case["query"]), limit=limit,
-            scope=case.get("scope"), goal=str(case.get("goal", "none")),
-            explain=True, type_filter=case.get("type_filter"),
-            search_backend=context["backend"],
-            backend=shared_backend,
-        )
-        latency_ms = (time.perf_counter() - started) * 1000
-        latencies.append(latency_ms)
-        slugs = [str(hit["slug"]) for hit in hits]
-        metrics = _case_metrics(slugs, set(case["relevant"]), set(case.get("forbidden", [])))
-        if is_v2:
-            metrics.update(audit_hits(slugs, case, dataset["assets"]))
-            # All returned hits are audited, including hits beyond rank five.
-            metrics["stale_leakage"] = float(bool(set(slugs) & set(case.get("forbidden", []))))
-        cases.append({
-            "case_id": case["case_id"], "query": case["query"],
-            "goal": case.get("goal", "none"), "retrieved": slugs,
-            "relevant": case["relevant"], "forbidden": case.get("forbidden", []),
-            "latency_ms": round(latency_ms, 3), "metrics": metrics,
-        })
-        if is_v2:
-            cases[-1].update({key: case[key] for key in (
-                "answerability", "user_scope", "as_of", "split", "source_group", "expected_versions",
-            )})
+    try:
+        for case in evaluation_cases:
+            started = time.perf_counter()
+            hits = recall_knowledge(
+                query=str(case["query"]), limit=limit,
+                scope=case.get("scope"), goal=str(case.get("goal", "none")),
+                explain=True, type_filter=case.get("type_filter"),
+                search_backend=context["backend"],
+                backend=shared_backend,
+            )
+            latency_ms = (time.perf_counter() - started) * 1000
+            latencies.append(latency_ms)
+            slugs = [str(hit["slug"]) for hit in hits]
+            metrics = _case_metrics(slugs, set(case["relevant"]), set(case.get("forbidden", [])))
+            if is_v2:
+                metrics.update(audit_hits(slugs, case, dataset["assets"]))
+                # All returned hits are audited, including hits beyond rank five.
+                metrics["stale_leakage"] = float(bool(set(slugs) & set(case.get("forbidden", []))))
+            cases.append({
+                "case_id": case["case_id"], "query": case["query"],
+                "goal": case.get("goal", "none"), "retrieved": slugs,
+                "relevant": case["relevant"], "forbidden": case.get("forbidden", []),
+                "latency_ms": round(latency_ms, 3), "metrics": metrics,
+            })
+            if is_v2:
+                cases[-1].update({key: case[key] for key in (
+                    "answerability", "user_scope", "as_of", "split", "source_group", "expected_versions",
+                )})
 
-        if progress is not None:
-            progress(len(cases), len(evaluation_cases))
-
-    if hasattr(shared_backend, "close"):
-        shared_backend.close()
+            if progress is not None:
+                progress(len(cases), len(evaluation_cases))
+    finally:
+        if hasattr(shared_backend, "close"):
+            shared_backend.close()
 
     after = _kb_snapshot(root)
     if before != after:

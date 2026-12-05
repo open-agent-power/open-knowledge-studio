@@ -255,7 +255,7 @@ def _write_conflict_mail(
         f"可能冲突——建议 review 对方的改动后再继续。\n"
     )
     try:
-        (inbox / f"{slug}.md").write_text(content, encoding="utf-8")
+        atomic_write_text(inbox / f"{slug}.md", content)
     except Exception:
         pass
 

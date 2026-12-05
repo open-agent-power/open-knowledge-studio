@@ -1,7 +1,7 @@
 "use strict";
 // URL-only navigation state. Never persist source documents or private reviews.
 window.OksNavigation = (() => {
-  const routes = ["/", "/tasks", "/review", "/debug", "/start", "/versions"];
+  const routes = ["/", "/mail", "/tasks", "/review", "/debug", "/start", "/versions"];
   function localPath(value) {
     if (
       typeof value !== "string" ||
@@ -97,15 +97,15 @@ window.OksNavigation = (() => {
       brand.textContent = "oks.";
       rail.append(brand);
       const nav = document.createElement("nav");
-      for (const [text, tab] of [
-        ["讨论", "discuss"],
-        ["目标", "goals"],
-        ["学习", "learning"],
+      for (const [text, href, active] of [
+        ["讨论", "/#tab=discuss", false],
+        ["目标", "/#tab=goals", location.pathname === "/tasks"],
+        ["学习", "/#tab=learning", location.pathname !== "/tasks"],
       ]) {
         const link = document.createElement("a");
         link.textContent = text;
-        link.href = "/#tab=" + tab;
-        if ((location.pathname === "/tasks" ? "goals" : "learning") === tab)
+        link.href = href;
+        if (active)
           link.setAttribute("aria-current", "page");
         nav.append(link);
       }

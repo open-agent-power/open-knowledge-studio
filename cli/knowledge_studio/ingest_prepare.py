@@ -107,7 +107,7 @@ def prepare_ingest(source: str, kb_root: Path | None = None) -> dict[str, Any]:
     }
     ```
     """
-    root = kb_root or Path(_os.environ.get("OKS_ROOT", repo_root()))
+    root = kb_root or repo_root()
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     runs_dir = root / ".oks" / "runs" / run_id
     manifest_dir = runs_dir / "manifest"
@@ -393,19 +393,10 @@ def _hash_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
-    """Atomic JSON write."""
-    import tempfile
+    """Atomic JSON write (CONSTITUTION A5)."""
+    from knowledge_studio.store import _atomic_write
 
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
-    try:
-        with _os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.flush()
-            _os.fsync(f.fileno())
-        _os.replace(tmp, str(path))
-    except Exception:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def _title_from_source(source: str) -> str:

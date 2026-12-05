@@ -89,7 +89,7 @@ def hook_history(
 @app.command("install")
 def hook_install(
     editor: str = typer.Option(
-        "both", "--editor", "-e", help="Which editor(s) to wire: claude | qoder | codex | both"
+        "both", "--editor", "-e", help="Which editor(s) to wire: claude | qoder | codex | both | all"
     ),
     collaboration: bool = typer.Option(
         False, "--collaboration", help="Opt in to automatic subagent lifecycle Mail records (Claude or Codex only)"
@@ -101,7 +101,7 @@ def hook_install(
         None, "--path", help="Instance root (default: active KB from ~/.oks/config.json)"
     ),
     workspace: Optional[str] = typer.Option(
-        None, "--workspace", help="Workspace whose .claude/.codex hooks should be wired (only with --workflow; defaults to the KB root)"
+        None, "--workspace", help="Project workspace whose .claude/.qoder/.codex hooks should be wired (defaults to KB root)"
     ),
 ):
     """Wire prompt recall and conflict hooks; optionally record collaboration/workflow events.
@@ -113,16 +113,13 @@ def hook_install(
     Idempotent and non-destructive: existing settings and hooks are preserved.
     """
     editor = editor.lower().strip()
-    if editor not in ("claude", "qoder", "codex", "both"):
-        console.print("[red]--editor must be one of: claude, qoder, codex, both[/red]")
+    if editor not in ("claude", "qoder", "codex", "both", "all"):
+        console.print("[red]--editor must be one of: claude, qoder, codex, both, all[/red]")
         raise typer.Exit(1)
     if (collaboration or workflow) and editor not in ("claude", "codex"):
         console.print(
             "[red]--collaboration and --workflow require exactly one supported editor: --editor claude or --editor codex[/red]"
         )
-        raise typer.Exit(1)
-    if workspace is not None and not workflow:
-        console.print("[red]--workspace can only be used with --workflow[/red]")
         raise typer.Exit(1)
     if workspace is not None and not workspace.strip():
         console.print("[red]--workspace must name an existing directory[/red]")
@@ -156,10 +153,10 @@ def hook_install(
         raise typer.Exit(1)
 
     workspace_root = Path(workspace).expanduser().resolve() if workspace is not None else root.resolve()
-    if workflow and not workspace_root.is_dir():
+    if not workspace_root.is_dir():
         console.print(f"[red]Workspace directory not found:[/red] {workspace_root}")
         raise typer.Exit(1)
-    cross_workspace = workflow and workspace_root != root.resolve()
+    cross_workspace = workspace_root != root.resolve()
 
     if workflow:
         settings_path = workspace_root / _HOOK_EDITORS[editor]
@@ -195,10 +192,10 @@ def hook_install(
             console.print(f"[red]Cannot enable workflow without changing files:[/red] {error}")
             raise typer.Exit(1)
 
-    if editor == "codex":
+    if editor in ("codex", "all"):
         _bake_codex_lifecycle_hooks(workspace_root)
 
-    editors = ("claude", "qoder") if editor == "both" else (editor,)
+    editors = ("claude", "qoder", "codex") if editor == "all" else ("claude", "qoder") if editor == "both" else (editor,)
 
     # Claude and Qoder share one script directory; Codex has its own project
     # hook layer. Materialize each directory once even when both shared editors
@@ -211,10 +208,10 @@ def hook_install(
     for hooks_dir in hook_dirs:
         try:
             created = _ensure_recall_scripts(root, hooks_dir=hooks_dir)
-            if workflow and cross_workspace:
+            if cross_workspace:
                 runner_source = _asset_source() / "hooks" / "_hook_runner.py"
                 runner_target = hooks_dir / "_hook_runner.py"
-                if runner_target.read_bytes() != runner_source.read_bytes():
+                if not runner_target.exists() or runner_target.read_bytes() != runner_source.read_bytes():
                     shutil.copy2(runner_source, runner_target)
                     if "_hook_runner.py" not in created:
                         created.append("_hook_runner.py")
@@ -241,15 +238,19 @@ def hook_install(
         post_args: list[str] | None = None
         if name == "codex":
             _migrate_codex_hook_paths(settings_path, workspace_root)
-        if workflow and cross_workspace:
+        if cross_workspace:
             hook_cmd, hook_args = _workflow_hook_command(
                 script_dir, "user-prompt-recall.py", root.resolve(), name
             )
             post_cmd, post_args = _workflow_hook_command(
                 script_dir, "post-tool-edit.py", root.resolve(), name
             )
-            collaboration_cmd, collaboration_args = _workflow_hook_command(
-                script_dir, _SUBAGENT_COLLABORATION_SCRIPT, root.resolve(), name
+            collaboration_cmd, collaboration_args = (
+                _workflow_hook_command(
+                    script_dir, _SUBAGENT_COLLABORATION_SCRIPT, root.resolve(), name
+                )
+                if collaboration
+                else ("", None)
             )
         elif name == "codex" and os.name == "nt":
             hook_cmd = _codex_python_hook_command(script_dir, "user-prompt-recall.py")

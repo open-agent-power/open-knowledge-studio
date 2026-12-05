@@ -19,7 +19,25 @@ function toast(text){$('toast').textContent=text;$('toast').classList.add('visib
 async function getJSON(path){const response=await fetch(path,{cache:'no-store'});if(!response.ok){let detail='';try{detail=(await response.json()).error||'';}catch{}throw new Error(detail||`读取失败（${response.status}）`);}return response.json();}
 function makeSearch(placeholder,action){const label=e('label','search');label.innerHTML=searchIcon;const input=e('input');input.type='search';input.name=state.page+'-search';input.autocomplete='off';input.placeholder=placeholder;input.setAttribute('aria-label',placeholder);input.value=state.query;input.addEventListener('input',ev=>{state.query=ev.target.value;action();});label.append(input);return label;}
 function openDrawer(eyebrow,title,content){drawerRevision++;$('inspectorEyebrow').textContent=eyebrow;$('inspectorContent').replaceChildren(e('h2',null,title),...content);$('inspectorContent').scrollTop=0;if(!$('inspector').open)$('inspector').showModal();$('closeInspector').focus();}
-function safeBody(html,plain){const body=e('div','markdown-body');if(typeof html==='string')body.innerHTML=html;else body.textContent=plain||'';return body;}
+function linkifyMailRefs(body){
+ body.querySelectorAll('code').forEach(code=>{
+  if(code.closest('pre,a,button'))return;
+  const raw=code.textContent.trim();
+  if(/^oks:\/\/(wiki|drafts)\//.test(raw)||/^(wiki|drafts)\/.+\.md$/.test(raw)){
+   const rel=raw.replace(/^oks:\/\//,'').replace(/\/$/,'');
+   if(rel.startsWith('drafts/')){const a=e('a','article-link',raw);a.href='/review?'+new URLSearchParams({draft:rel.endsWith('.md')?rel:rel+'.md',return_to:location.pathname+location.hash});code.replaceWith(a);return;}
+   const exact=wikiItems.find(p=>p.path===rel||p.path===rel+'.md'||p.path.startsWith(rel+'/'));
+   if(exact){code.replaceWith(button(raw,'article-link',()=>{$('inspector').close();openGraphArticle(exact);}));return;}
+  }
+  const cand=wikiItems.find(p=>p.kind==='candidate'&&(p.path===`drafts/${raw}.md`||p.title===raw));
+  if(cand||/^[a-z0-9][a-z0-9-]{2,}$/.test(raw)&&raw.includes('candidate')){
+   const draftPath=cand?cand.path:`drafts/${raw}.md`;
+   const a=e('a','article-link',raw);a.href='/review?'+new URLSearchParams({draft:draftPath,return_to:location.pathname+location.hash});code.replaceWith(a);
+  }
+ });
+ return body;
+}
+function safeBody(html,plain){const body=e('div','markdown-body');if(typeof html==='string')body.innerHTML=html;else body.textContent=plain||'';return linkifyMailRefs(body);}
 function learningHistory(body,doc){
  const review=doc.learning_review;if(review?.review_status!=='promoted')return;
  const note=e('div','article-sub'),link=e('a',null,'查看审核记录');link.href='/review?'+new URLSearchParams({draft:review.candidate_path,...(review.revision?{revision:review.revision}:{})});note.append(link);
@@ -46,12 +64,33 @@ async function loadList(key,more=false){
 async function loadThread(id){if(!id||store.threadPending.has(id))return;store.threadPending.add(id);store.threadErrors.delete(id);try{store.threads.set(id,VM.thread(await getJSON('/api/mail/thread?id='+encodeURIComponent(id))));}catch(error){store.threadErrors.set(id,error);}finally{store.threadPending.delete(id);if(state.selected===id&&['collaboration','messages'].includes(state.page))render();}}
 function getThread(id){if(!store.threads.has(id)&&!store.threadPending.has(id)&&!store.threadErrors.has(id))void loadThread(id);return store.threads.get(id);}
 function currentData(){const key=listKey();if(!store.lists.has(key)&&!store.listPending.has(key)&&!store.listErrors.has(key))void loadList(key);return store.lists.get(key);}
+function copyReplyCommand(threadId){
+ const cmd=`oks mail reply ${threadId} -b "在此填写回复内容"`;
+ Promise.resolve(navigator.clipboard?.writeText(cmd)).then(()=>toast('已复制终端回复命令：'+cmd)).catch(()=>openDrawer('终端协作命令','复制回复命令',[e('p',null,'在终端或交给 Agent 执行以下命令即可回复此线程：'),e('pre',null,cmd)]));
+}
+function showMailGuide(){
+ const root=store.capabilities?.knowledge_base||'<知识库路径>';
+ openDrawer('通信面板模式说明','只读观察面 · 命令移交',[
+  e('p',null,'为防止浏览器误触发业务写入，本通信面板保持零写操作审计视图；发信、回复与已读回执均通过 CLI 或宿主 Agent Skill 完成：'),
+  e('h3',null,'发送新消息'),
+  e('pre',null,`oks mail send --to @agent -t "标题" -b "内容"`),
+  e('h3',null,'回复当前线程'),
+  e('pre',null,state.selected?`oks mail reply ${state.selected} -b "回复内容"`:`oks mail reply <thread_id> -b "回复内容"`),
+  e('h3',null,'启用草稿审核与目标编辑服务'),
+  e('pre',null,`oks mail serve --path "${root}" --local-review --local-edit`)
+ ]);
+}
 function openEvent(event){
  const meta=e('div','drawer-meta',`${event.actor} → ${(event.to||[]).join('、')} · ${date(event.timestamp)}`);
  const content=[meta,badge(VM.labels[event.type]||event.type,event.type==='blocked'?'amber':''),safeBody(event.body_html,event.body)];
- content.push(e('h3',null,'记录依据'),e('pre',null,event.id));if(event.reply_to)content.push(e('p',null,'显式回复：'+event.reply_to));
+ if(event.reply_to)content.push(e('p',null,'显式回复：'+event.reply_to));
  (event.evidence_refs||[]).forEach(ref=>content.push(evidenceButton(ref)));
- content.push(button('打开这段通信 →','text-button',()=>{$('inspector').close();state.messageScope='current';navigate('messages',true);state.message=event.id;render();}));
+ const actions=e('div','graph-node-actions');
+ if(state.selected)actions.append(button('复制回复命令','button',()=>copyReplyCommand(state.selected)));
+ actions.append(button('打开这段通信 →','text-button',()=>{$('inspector').close();state.messageScope='current';navigate('messages',true);state.message=event.id;render();}));
+ content.push(actions);
+ const idDetails=append(e('details','secondary-records'),e('summary',null,'记录依据 ID'),e('pre',null,event.id));
+ content.push(idDetails);
  openDrawer('协作事实 / '+(VM.labels[event.type]||event.type),event.title||'原始消息',content);
 }
 function evidenceButton(ref){return button(ref.path||ref.url||'来源记录','text-button message-evidence',()=>{const item=VM.resolveKnowledgeRef(ref,wikiItems);if(item)openGraphArticle(item);else if(/^(wiki|drafts)\/.+\.md$/.test(ref.path||''))openGraphArticle({id:ref.path,path:ref.path,title:ref.path,tags:[]});else openDrawer('来源依据','引用记录',[e('pre',null,JSON.stringify(ref,null,2))]);});}
@@ -89,11 +128,16 @@ function renderCollaboration(){
  const content=e('div','collab-content');scroll.append(content);append(content,button('← 返回协作列表','mobile-back',()=>{state.detail=false;render();}),threadSelectionNote(data),e('div','meta-line','本机可见协作 / '+c.messages.length+' 条消息'));
  const status=VM.overview({latest:c.latest||{}});content.append(append(e('div','heading-row'),e('h2',null,c.title),badge(VM.labels[c.latest?.type]||'通信记录',status.tone)),e('p','purpose',c.purpose));
  const chain=e('div','handoff-chain');const handoff=(c.observation?.handoffs||[]).at(-1);if(handoff){chain.append(person(handoff.from,'交接发起'),e('span','chain-arrow','→'));const recipients=e('div','chain-recipients');(handoff.recipients||[]).forEach(r=>{const entry=e('div');entry.append(person(r.agent_id),e('p','side-copy',VM.receiptFact(r).label));const replies=r.reply_message_ids||[];entry.append(e('p','side-copy',replies.length?'已有直接回复 · '+replies.length+' 条':'未见直接回复'));replies.forEach((id,index)=>{const reply=c.messages.find(m=>m.id===id);if(reply)entry.append(append(e('div'),button('回复 '+(index+1)+' · '+(VM.labels[reply.type]||'消息'),'text-button',()=>openEvent(reply))));});recipients.append(entry);});chain.append(recipients);}else [...new Set(c.messages.flatMap(m=>[m.actor,...m.to]))].slice(0,6).forEach(id=>chain.append(person(id)));content.append(chain);
- const a=c.attention,attention=e('section','attention '+a.tone);attention.append(e('div','attention-top',a.label),e('h3',null,a.title),e('p',null,a.copy),append(e('div','attention-bottom'),e('span',null,'下一步以明确记录为准'),a.event&&button('查看原始记录 ↗','text-button',()=>openEvent(a.event))));content.append(attention);
+ const a=c.attention,attention=e('section','attention '+a.tone);attention.append(e('div','attention-top',a.label),e('h3',null,a.title),e('p',null,a.copy));
+ if(a.event?.body){const excerpt=safeBody(a.event.body_html,a.event.body);excerpt.style.marginTop='10px';attention.append(excerpt);}
+ const attActions=e('div','graph-node-actions');attActions.style.display='flex';attActions.style.gap='12px';attActions.style.flexWrap='wrap';
+ attActions.append(button('复制回复命令','text-button',()=>copyReplyCommand(c.thread_id||state.selected)));
+ if(a.event)attActions.append(button('查看原始记录 ↗','text-button',()=>openEvent(a.event)));
+ attention.append(append(e('div','attention-bottom'),e('span',null,'下一步以明确记录为准'),attActions));content.append(attention);
  content.append(append(e('div','section-head'),e('h3',null,'关键进展'),e('span',null,c.events.length+' 条明确记录')));
  const list=e('ol','events');c.events.forEach(event=>{const tone=event.type==='blocked'?'amber':['result','handoff'].includes(event.type)?'blue':'';const li=e('li','event');li.append(e('i','event-dot '+tone));const row=button('','',()=>openEvent(event));row.append(append(e('span'),e('strong','event-title',event.title||VM.labels[event.type]),e('span','event-copy',VM.labels[event.type]+' · '+(event.to||[]).join('、'))),e('span','event-side',event.actor+'\n'+date(event.timestamp)),e('span','chevron','›'));li.append(row);list.append(li);});content.append(list);
  const history=append(e('details','secondary-records'),e('summary',null,'其他通信记录 · '+c.history.length+' 条'));c.history.forEach(m=>history.append(button(`${date(m.timestamp)} ${m.actor} · ${m.title||'消息'}`,'side-link',()=>openEvent(m))));history.append(button('进入通信记录阅读原文 →','text-button',()=>{state.messageScope='current';navigate('messages',true);}));content.append(history);
- if(c.blockers.length){const facts=append(e('details','secondary-records'),e('summary',null,'历史阻塞依据 · '+c.blockers.length+' 条'));c.blockers.forEach(b=>facts.append(e('p',null,b.summary+' · '+b.note)));content.append(facts);}
+ if(c.blockers.length){const facts=append(e('details','secondary-records'),e('summary',null,'历史阻塞依据 · '+c.blockers.length+' 条'));c.blockers.forEach(b=>{const cleanSummary=String(b.summary||'').replace(/`([^`]+)`/g,'「$1」').replace(/\s+/g,' ').trim();facts.append(e('p',null,cleanSummary+' · '+b.note));});content.append(facts);}
  const knowledge=VM.knowledgeRefs(c.refs,wikiItems);if(knowledge.length){const refs=append(e('details','secondary-records'),e('summary',null,'关联知识 · '+knowledge.length+' 篇'));knowledge.forEach(r=>{const link=evidenceButton(r);link.classList.add('side-link');link.textContent=wikiItems.find(p=>p.path===r.path)?.title||r.path;refs.append(link);});content.append(refs);}
  content.append(append(e('div','content-footer'),e('span',null,'最近记录 '+date(c.latest?.timestamp)+' · 回执不等于完成'),button('查看关联知识 →','text-button',()=>{if(knowledge[0]){const item=wikiItems.find(p=>p.path===knowledge[0].path);if(item)openWikiReader(item);else evidenceButton(knowledge[0]).click();}else {state.global=true;navigate('wiki');}})));
 }
@@ -120,12 +164,21 @@ function renderDailyEntry(host){
  box.append(details);host.append(box);
 }
 
+function receiptDetails(message,c){
+ const details=append(e('details','message-receipts'),e('summary',null,'投递与回执依据'));
+ const handoff=(c.observation?.handoffs||[]).find(h=>h.message_id===message.id);
+ const recipients=handoff?.recipients||message.deliveries||[];
+ if(!recipients.length)details.append(e('p','side-copy','当前消息暂无独立会话回执记录。'));
+ recipients.forEach(r=>{const sessions=r.sessions||[];const label=VM.receiptFact(r).label;details.append(e('p',null,`${r.agent_id} · ${label}`));sessions.forEach(s=>details.append(e('small','receipt-session',`${s.session_id||'未命名会话'} / ${s.machine_id||'Host 未记录'} · ${date(s.acknowledged_at||s.delivered_at||s.injected_at)}`)));});
+ details.append(e('p','side-copy','回执仅说明呈现或读取；不表示执行、完成或当前在线。'));return details;
+}
 function renderMessages(){
  const split=e('div','split'+(state.detail?' detail-open':'')),pane=buildList('通信记录','搜索通信记录'),scroll=e('section','content-scroll');const tabs=e('div','inline-tabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','通信范围');['all','current'].forEach(scope=>{const tab=button(scope==='current'?'仅协作通信':'全部通信',state.messageScope===scope?'active':'',()=>{state.messageScope=scope;state.threadPinned=false;state.selectedListKey=null;state.query='';state.message='';state.detail=false;render();});tab.setAttribute('aria-pressed',String(state.messageScope===scope));tabs.append(tab);});pane.querySelector('.list-toolbar').append(tabs);split.append(pane,scroll);$('main').append(split);const data=currentData();renderThreadList(pane,data);split.classList.toggle('detail-open',state.detail);
  pane.append(e('div','list-footer',(state.messageScope==='all'?'检索全部可见通信':'仅检索含明确协作记录的通信')+' · 阅读不会标记已读'));
  if(!state.selected){issue(scroll,null,null,data?'选择一段通信阅读原文。':'正在读取通信…');return;}
  const c=getThread(state.selected),error=store.threadErrors.get(state.selected);if(error)issue(scroll,error,()=>loadThread(state.selected));if(!c){if(!error)issue(scroll,null);return;}
- const box=e('div','messages-content');append(box,button('← 返回通信列表','mobile-back',()=>{state.detail=false;render();}),threadSelectionNote(data),append(e('div','heading-row'),e('h2',null,c.title),c.events.length&&button('协作主线 ↗','text-button',()=>navigate('collaboration',true))),e('p','purpose','完整消息与逐人回执按时间保留。'));
+ const headActions=e('div');headActions.style.display='flex';headActions.style.gap='12px';headActions.append(button('复制回复命令','text-button',()=>copyReplyCommand(c.thread_id||state.selected)));if(c.events.length)headActions.append(button('协作主线 ↗','text-button',()=>navigate('collaboration',true)));
+ const box=e('div','messages-content');append(box,button('← 返回通信列表','mobile-back',()=>{state.detail=false;render();}),threadSelectionNote(data),append(e('div','heading-row'),e('h2',null,c.title),headActions),e('p','purpose','完整消息与逐人回执按时间保留。'));
  c.messages.forEach(m=>{const article=e('article','message');article.id=m.id;article.append(append(e('header','message-meta'),avatar(m.actor),e('strong',null,m.actor),badge(VM.labels[m.type]||m.type),e('time',null,date(m.timestamp))),e('p','message-recipients','发给 '+(m.to||[]).join('、')));if(m.title&&m.title!==c.title)article.append(e('h3','message-title',m.title));article.append(safeBody(m.body_html,m.body));if(m.reply_to)article.append(button('回复依据 ↗','text-button',()=>{const target=$(m.reply_to);if(target)target.scrollIntoView({block:'start',behavior:'smooth'});else toast('回复目标不在当前可见记录中');}));(m.evidence_refs||[]).forEach(ref=>article.append(evidenceButton(ref)));article.append(receiptDetails(m,c));box.append(article);});scroll.append(box);
  if(state.message){const id=state.message;requestAnimationFrame(()=>$(id)?.scrollIntoView({block:'start'}));}
 }
@@ -236,7 +289,7 @@ function showAbout(){openDrawer('OKS','使用说明',[e('h3',null,'讨论：沟�
 function render({resetScroll=false}={}){const main=$('main');const keepScroll=!resetScroll&&main.dataset.page===state.page;const scrolls=keepScroll?[...main.querySelectorAll('.content-scroll,.list-scroll,.wiki-reading')].map(el=>[el.className,el.scrollTop]):[];const controls=[...main.querySelectorAll('input,textarea,select')].map((el,index)=>({key:el.id||el.name||`@${index}`,value:el.type==='checkbox'||el.type==='radio'?el.checked:el.value,start:el.selectionStart,end:el.selectionEnd}));const openDetails=[...main.querySelectorAll('details')].map((el,index)=>({key:el.id||`@${index}`,open:el.open}));const focused=document.activeElement,focusKey=focused?.id||focused?.name||null;const searching=focused?.matches('.list-toolbar .search input');const selection=searching?[focused.selectionStart,focused.selectionEnd]:null;main.dataset.page=state.page;destroyTagGraph();$('main').replaceChildren();$('pageTitle').textContent=titles[state.page];$('pagePurpose').textContent=({collaboration:'说清背景、判断与交接。',messages:'回看消息和回复，追溯交接。',wiki:'知识与方法，供下次工作使用。',agents:'谁负责什么，留下哪些参与记录。'})[state.page];document.title='OKS · '+titles[state.page];document.querySelectorAll('[data-page]').forEach(b=>{const on=b.dataset.page===state.page;b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});if(state.page==='collaboration')renderCollaboration();else if(state.page==='messages')renderMessages();else if(state.page==='wiki')renderWiki();else renderAgents();for(const [cls,top]of scrolls){const target=[...main.querySelectorAll('.content-scroll,.list-scroll,.wiki-reading')].find(el=>el.className===cls);if(target)target.scrollTop=top;}const newControls=[...main.querySelectorAll('input,textarea,select')];for(const saved of controls){const el=saved.key.startsWith('@')?newControls[Number(saved.key.slice(1))]:main.querySelector('#'+CSS.escape(saved.key))||main.querySelector(`[name="${CSS.escape(saved.key)}"]`);if(el){if(el.type==='checkbox'||el.type==='radio')el.checked=saved.value;else el.value=saved.value;}}const newDetails=[...main.querySelectorAll('details')];for(const saved of openDetails){const el=saved.key.startsWith('@')?newDetails[Number(saved.key.slice(1))]:main.querySelector('#'+CSS.escape(saved.key));if(el)el.open=saved.open;}if(focusKey){const target=main.querySelector('#'+CSS.escape(focusKey))||main.querySelector(`[name="${CSS.escape(focusKey)}"]`);if(target){target.focus({preventScroll:true});if(typeof target.setSelectionRange==='function'&&selection)target.setSelectionRange(...selection);}}else if(searching){const input=$('main').querySelector('.list-toolbar .search input');if(input){input.focus({preventScroll:true});input.setSelectionRange(...selection);}}}
 async function refresh(){if(refreshing)return;refreshing=true;$('refresh').disabled=true;$('refresh').textContent='读取中…';const endpoints={capabilities:'/api/mail/capabilities',profiles:'/api/mail/members',status:'/api/mail/status',knowledge:'/api/mail/knowledge-map?refresh=1',snapshot:'/api/mail/snapshot'};
  await Promise.allSettled([...Object.entries(endpoints),['daily','/api/daily/overview']].map(async([key,path])=>{try{store[key]=await getJSON(path);delete store.errors[key];if(key==='knowledge'){const data=VM.knowledge(store.knowledge);wikiItems=data.items;wikiLinks=data.links;wikiTagLinks=data.tagLinks;}}catch(error){store.errors[key]=error;}}));
- if(store.capabilities){$('kbName').textContent=store.capabilities.knowledge_base_name||'知识库';$('kbName').title=store.capabilities.knowledge_base;$('readMode').textContent='查看记录';}
+ if(store.capabilities){$('kbName').textContent=store.capabilities.knowledge_base_name||'知识库';$('kbName').title=store.capabilities.knowledge_base;$('readMode').textContent='只读观察面 · 发信说明';$('readMode').title='点击查看 CLI / Agent 发信与回复命令';}
  store.threadErrors.clear();store.listErrors.clear();render();if(['collaboration','messages'].includes(state.page))await Promise.allSettled([loadList(listKey()),state.selected?loadThread(state.selected):Promise.resolve()]);else if(state.page==='wiki'&&!state.global&&state.wiki)await loadDocument(state.wiki);refreshing=false;$('refresh').disabled=false;$('refresh').textContent='刷新';$('statusText').textContent=Object.keys(store.errors).length||store.listErrors.size||store.threadErrors.size?'部分数据读取失败，可重试；已读内容仍保留。':'收到、读过与完成分开记录。';}
 function restoreRoute(){
  state.learningHome=false;const route=location.hash.slice(1);const parts=new URLSearchParams(route);const legacy=parts.get('view');const name=route.split('&')[0];state.query='';state.detail=false;state.message='';
@@ -249,7 +302,7 @@ function restoreRoute(){
 }
 document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.page==='wiki'){state.learningHome=true;state.knowledgeMode='domains';state.global=true;state.graphTag=null;state.wikiOrigin=null;state.fieldFilters={};state.graphContext=false;}navigate(b.dataset.page);}));
 document.querySelectorAll('[data-route]').forEach(link=>link.addEventListener('click',()=>{window.location.assign(link.dataset.route);}));
-$('refresh').onclick=()=>refresh();$('about').onclick=showAbout;$('closeInspector').onclick=()=>$('inspector').close();$('inspector').addEventListener('close',()=>{drawerRevision++;});$('inspector').addEventListener('click',ev=>{if(ev.target===$('inspector')&&ev.clientX<$('inspector').getBoundingClientRect().left)$('inspector').close();});
+$('refresh').onclick=()=>refresh();$('about').onclick=showAbout;if($('readMode'))$('readMode').onclick=showMailGuide;$('closeInspector').onclick=()=>$('inspector').close();$('inspector').addEventListener('close',()=>{drawerRevision++;});$('inspector').addEventListener('click',ev=>{if(ev.target===$('inspector')&&ev.clientX<$('inspector').getBoundingClientRect().left)$('inspector').close();});
 document.addEventListener('oks:reconnected',event=>{if(event.detail?.changedRoot){state.selected=null;state.detail=false;state.threadPinned=false;state.selectedListKey=null;state.query='';history.replaceState(null,'','#collaboration');}void refresh();});
 window.addEventListener('hashchange',()=>{restoreRoute();render();});window.addEventListener('popstate',()=>{restoreRoute();render();});
 setInterval(async()=>{try{const next=await getJSON('/api/daily/overview');store.daily=next;if(state.page==='collaboration'&&!state.dailyEntry)render();}catch(error){store.errors.daily=error;}},7000);

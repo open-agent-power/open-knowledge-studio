@@ -6,7 +6,7 @@ export function drawGraph(
   edges,
   tools,
   onSelect,
-  { entry, button, nodeFill, nodeRadius, nodeDashed, nodeRegion, regionColor, showEdgeLabels = true, separated = false, onLasso, insetTop = 0, insetBottom = 0, screenSize = false },
+  { entry, button, nodeFill, nodeRadius, nodeDashed, nodeRegion, regionColor, showEdgeLabels = true, separated = false, onLasso, onBackground, insetTop = 0, insetBottom = 0, screenSize = false },
 ) {
   if(svg.parentElement?.classList.contains('knowledge-stage')) return drawLearningGraph(svg,nodes,edges,tools,onSelect,{entry,button,nodeFill,nodeRadius,nodeDashed,nodeRegion,regionColor,showEdgeLabels,separated,onLasso,insetTop,insetBottom,screenSize});
   const ns = "http://www.w3.org/2000/svg",
@@ -321,6 +321,8 @@ export function drawGraph(
         layout.reheat();
         start();
       }
+    } else if (!gesture.moved && e.type === "pointerup") {
+      onBackground?.();
     }
     gesture = null;
     if (svg.hasPointerCapture(e.pointerId))

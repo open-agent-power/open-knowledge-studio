@@ -1,9 +1,16 @@
 import { callTimeline } from "./call-trace.js";
+import { createDraftReader } from "./draft-reader.js";
 // Existing oks:// mounts, measured on the server; no fabricated flame spans.
 export function createFilesView({ dom, state, actions, api }) {
   const { $, el, button } = dom;
   let ticket = 0, uri = 'oks://', operation = 'ls', limit = 20000, offset = 0;
-  function destroy() { ticket++; }
+  let reviewReader = null, reviewDialog = null;
+  function destroy() {
+    reviewReader?.close();
+    reviewDialog?.remove();
+    reviewReader = reviewDialog = null;
+    ticket++;
+  }
   async function render() {
     const current = ++ticket;
     let serial = 0;
@@ -20,10 +27,44 @@ export function createFilesView({ dom, state, actions, api }) {
     address.onkeydown = e => { if (e.key === 'Enter') void open(); };
     browser.append(tools, body); host.append(browser, detail); $('content').append(host);
     function trace(record) {
-      detail.replaceChildren(el('strong', null, `${record.operation} · ${record.total_ms.toFixed(3)} ms`), el('div', 'detail-meta', record.uri));
-      detail.append(el('small', 'detail-meta', `${record.status} · ${record.output_bytes ?? '—'} B`));
-      detail.append(callTimeline(dom, record));
-      const attrs = el('details'); attrs.append(el('summary', null, '输入 / 输出'), el('pre', null, JSON.stringify(record, null, 2))); detail.append(attrs);
+      detail.replaceChildren(el('strong', null, '读取状态'), el('div', 'detail-meta', record.uri));
+      if (/^oks:\/\/drafts\/.+\.md$/.test(record.uri || '')) {
+        const draftRel = record.uri.slice(6);
+        detail.append(button('审阅草稿', () => {
+          if (actions.canLeave?.() === false) return;
+          if (!reviewDialog) {
+            reviewDialog = el('dialog', 'draft-discussion learning-draft-review');
+            reviewDialog.setAttribute('aria-label', '草稿审阅');
+            const pane = el('section', 'draft-reader');
+            reviewDialog.append(pane);
+            host.append(reviewDialog);
+            const closeReview = () => {
+              if (actions.canLeave?.() === false) return;
+              reviewReader.close();
+              reviewDialog.close();
+            };
+            reviewDialog.oncancel = (event) => {
+              event.preventDefault();
+              closeReview();
+            };
+            reviewReader = createDraftReader({
+              dom, state, actions, api,
+              onClose: closeReview,
+              onChange: () => void load(operation),
+            });
+          }
+          reviewDialog.showModal();
+          void reviewReader.open(reviewDialog.firstElementChild, draftRel);
+        }, 'soft'));
+      }
+      const diag = el('details');
+      diag.append(
+        el('summary', null, `底层诊断 · ${record.operation} (${record.total_ms.toFixed(1)} ms)`),
+        el('small', 'detail-meta', `${record.status} · ${record.output_bytes ?? '—'} B`),
+        callTimeline(dom, record),
+        el('pre', null, JSON.stringify(record, null, 2)),
+      );
+      detail.append(diag);
       if (record.comparison) detail.append(el('div', 'detail-meta', record.comparison.equivalent ? `输出一致 · VFS ${record.comparison.vfs_ms.toFixed(3)} / 直接 ${record.comparison.direct_ms.toFixed(3)} ms · 单次顺序测量` : '输出不一致'));
     }
     async function open() {

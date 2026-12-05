@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Optional
@@ -463,7 +464,8 @@ def status():
         f"cold={digest['tiers']['cold']} evictable={digest['tiers']['evictable']}\n"
         f"Quality avg: {digest['quality_avg']}/100  "
         f"Pinned: {digest['pinned']}\n"
-        f"Types: {', '.join(f'{k}={v}' for k, v in digest['types'].items())}",
+        f"Types: {', '.join(f'{k}={v}' for k, v in digest['types'].items())}"
+        f"{uninit_note}",
         border_style="cyan",
     ))
 
@@ -505,6 +507,27 @@ def lint():
                   f"Active coverage: {s['coverage_pct']:.0f}%[/dim]")
 
 
+def _open_in_system_viewer(path: Path, *, platform: str | None = None, os_name: str | None = None) -> bool:
+    """Best-effort cross-platform opener; headless/missing viewer never crashes CLI."""
+    active_platform = sys.platform if platform is None else platform
+    active_os = os.name if os_name is None else os_name
+    try:
+        if active_platform == "darwin":
+            return subprocess.run(["open", str(path)], check=False).returncode == 0
+        if active_os == "nt":
+            startfile = getattr(os, "startfile", None)
+            if callable(startfile):
+                startfile(str(path))
+                return True
+            return False
+        opener = shutil.which("xdg-open")
+        if opener:
+            return subprocess.run([opener, str(path)], check=False).returncode == 0
+    except OSError:
+        return False
+    return False
+
+
 @app.command()
 def metrics(
     html: bool = typer.Option(False, "--html", help="生成 HTML 使用记录并打开"),
@@ -514,11 +537,9 @@ def metrics(
         root = _instance_root(None)
         html_str = _generate_metrics_html(root)
         out_path = root / ".oks" / "metrics.html"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(html_str, encoding="utf-8")
+        store._atomic_write(out_path, html_str)
         console.print(f"[green]HTML 报告:[/green] {out_path}")
-        import subprocess
-        subprocess.run(["open", str(out_path)], check=False)
+        _open_in_system_viewer(out_path)
         return
     from knowledge_studio.metrics import get_knowledge_report
     report = get_knowledge_report()

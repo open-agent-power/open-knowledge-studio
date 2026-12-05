@@ -372,8 +372,10 @@ export function drawLearningGraph(svg, nodes, edges, tools, onSelect, options) {
   const observer=new ResizeObserver(()=>{
     const next=svg.clientWidth,h=svg.clientHeight;
     if(next===width&&h===height)return;
+    const crossedBreakpoint=((next<550)!==(width<550))&&!entry;
     camera.x+=(next-width)/2/camera.scale;camera.y+=(h-height)/2/camera.scale;
-    width=next;height=h;state.width=width;state.height=usableHeight();placeTools();schedule();
+    width=next;height=h;state.width=width;state.height=usableHeight();placeTools();
+    if(crossedBreakpoint)fit(false,true);else schedule();
   });
   observer.observe(svg);
   for(const[type,fn]of Object.entries({pointerdown:down,pointermove:move,pointerup:up,pointercancel:up,pointerleave:leave}))svg.addEventListener(type,fn);

@@ -11,9 +11,15 @@ TIME_KEYS = (
 
 def plain(value: str, limit: int = 240) -> str:
     text = str(value or "")
-    text = re.sub(r"`([^`]*)`", r"\1", text)
+    code_spans: list[str] = []
+    def _stash_code(match: re.Match[str]) -> str:
+        code_spans.append(match.group(1))
+        return f"\x00{len(code_spans) - 1}\x00"
+    text = re.sub(r"`([^`]*)`", _stash_code, text)
     text = re.sub(r"!?(?:\[([^\]]+)\]\([^)]*\))", r"\1", text)
-    text = re.sub(r"[*_~]", "", text)
+    text = re.sub(r"[*~]|(?<!\w)_+|_+(?!\w)", "", text)
+    for idx, span in enumerate(code_spans):
+        text = text.replace(f"\x00{idx}\x00", span)
     text = re.sub(r"\s+", " ", text).strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 

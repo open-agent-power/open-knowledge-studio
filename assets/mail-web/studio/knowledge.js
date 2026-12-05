@@ -84,8 +84,8 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       shell.classList.remove("with-detail");
       paint();
     });
-    const run = button("Query", runQuery, "soft");
-    run.title = "执行现有 Wiki 召回；耗时包含请求往返";
+    const run = button("召回测试", runQuery, "soft");
+    run.title = "执行已入库 Wiki 召回测试（待审草稿与讨论不参与正式召回）；耗时包含请求往返";
     const info = el("span", "query-status");
     info.setAttribute("role", "status");
     tools.append(search, run, reset, info);
@@ -131,9 +131,12 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       dispose();
       const relations = [...map.edges, ...(contexts?.edges || [])];
       const filtered = filterKnowledge(roots, {categories, state:visibleState, hidden, only});
-      const projection = queryMode
+      const viewExpanded = visibleState !== 'all'
+        ? new Set([...expanded, ...filtered.flatMap(subtreeIds)])
+        : expanded;
+      const projection = queryMode && hits.length
         ? projectQuery(filtered, hits, relations)
-        : projectKnowledge(filtered, expanded, depth, query, relations);
+        : projectKnowledge(filtered, viewExpanded, depth, query, relations);
       if (selected && !projection.nodes.some((n) => n.id === selected)) {
         selected = null;
         aside.hidden = true;
@@ -178,6 +181,17 @@ export function createKnowledgeView({ dom, state, actions, api }) {
           hits.some((h) => h.nodeId === node.id),
         );
       }
+    }
+    function resolveRefNode(rawRef) {
+      const clean = String(rawRef || "").split("#")[0].trim().replace(/^oks:\/\//, "");
+      if (!clean) return null;
+      const leaves = [];
+      const collect = (items) => items.forEach((n) => (n.children ? collect(n.children) : leaves.push(n)));
+      collect(roots);
+      const exact = leaves.find((n) => n.id === clean || n.path === clean || n.path === clean + ".md");
+      if (exact) return exact;
+      const bySlug = leaves.filter((n) => n.path?.split("/").pop().replace(/\.md$/, "") === clean.replace(/\.md$/, ""));
+      return new Set(bySlug.map((n) => n.path || n.id)).size === 1 ? bySlug[0] : null;
     }
     async function select(node) {
       if (current !== ticket) return;
@@ -285,6 +299,21 @@ export function createKnowledgeView({ dom, state, actions, api }) {
           aside.append(el("div", "detail-meta", node.tags.join(" · ")));
         const body = el("article", "knowledge-body markdown-body", "正在读取文档…");
         body.setAttribute('aria-busy','true');
+        body.onclick = (event) => {
+          const refEl = event.target?.closest?.(".md-ref");
+          const codeEl = !refEl ? event.target?.closest?.("code") : null;
+          const raw = refEl
+            ? (refEl.getAttribute?.("title") || refEl.title || refEl.textContent)
+            : (codeEl && /^(?:wiki|drafts|raw|profiles|goal|discuss|mail|skills?)\/\S+$/.test(codeEl.textContent || "")
+              ? codeEl.textContent
+              : "");
+          if (!raw) return;
+          const target = resolveRefNode(raw);
+          if (target) {
+            event.preventDefault?.();
+            void select(target);
+          }
+        };
         article = body;
         if (node.url) {
           const link = el('a', 'detail-meta', '来源 ↗');
@@ -354,31 +383,38 @@ export function createKnowledgeView({ dom, state, actions, api }) {
           aside.append(attrs);
         }
         if (current !== ticket) return;
-        const related = (node.relations || []).filter((item) => item.resolved);
-        if (related.length) {
+        const relatedTargets = [];
+        const seenTargets = new Set([node.id]);
+        for (const relation of (node.relations || []).filter((item) => item.resolved)) {
+          const other = map.domains
+            .flatMap((d) => d.clusters.flatMap((c) => c.points))
+            .find((p) => p.id === relation.target_id);
+          const target = other && findNode(roots, other.id);
+          if (target && !seenTargets.has(target.id)) {
+            seenTargets.add(target.id);
+            relatedTargets.push(target);
+          }
+        }
+        for (const edge of contexts?.edges || []) {
+          const otherKey = edge.a === node.id || edge.a === node.path
+            ? edge.b
+            : (edge.b === node.id || edge.b === node.path ? edge.a : null);
+          const target = otherKey && (findNode(roots, otherKey) || resolveRefNode(otherKey));
+          if (target && !target.children && !seenTargets.has(target.id)) {
+            seenTargets.add(target.id);
+            relatedTargets.push(target);
+          }
+        }
+        if (relatedTargets.length) {
           aside.append(el("div", "detail-meta", "关联"));
-          for (const relation of related) {
-            const other = map.domains
-              .flatMap((d) => d.clusters.flatMap((c) => c.points))
-              .find((p) => p.id === relation.target_id);
-            if (other)
-              aside.append(
-                button(
-                  other.title,
-                  () => {
-                    const find = (items) => {
-                      for (const item of items) {
-                        if (item.id === other.id) return item;
-                        const found = item.children && find(item.children);
-                        if (found) return found;
-                      }
-                    };
-                    const target = find(roots);
-                    if (target) select(target);
-                  },
-                  "knowledge-child",
-                ),
-              );
+          for (const target of relatedTargets) {
+            aside.append(
+              button(
+                target.title,
+                () => void select(target),
+                "knowledge-child",
+              ),
+            );
           }
         }
       }
@@ -446,7 +482,9 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         header.append(el("h2", null, text), close);
         aside.append(header);
         const elapsed = Math.round(performance.now() - start);
-        info.textContent = `${elapsed} ms · ${hits.length} 命中`;
+        info.textContent = hits.length
+          ? `${elapsed} ms · ${hits.length} 篇 Wiki 命中`
+          : `${elapsed} ms · 0 篇已入库 Wiki 命中（草稿与讨论未入库）`;
         const backend =
           result.diagnostics?.actual_backends?.join(", ") || "未报告";
         aside.append(

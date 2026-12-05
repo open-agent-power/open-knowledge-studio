@@ -105,33 +105,58 @@ def switch_personal(server, request):
             return libraries(new_root)
         # Check configuration before moving the session to another repository.
         libraries(new_root)
-        from .studio_history import Watcher
-        history = Watcher(new_root)
+        local_edit = bool(getattr(server, 'local_edit', False))
+        history = None
         daily = None
-        if (new_root / 'settings/daily-capture.json').is_file():
-            from .daily_learning import CaptureService
-            daily = CaptureService(new_root)
+        next_agent = None
+        if local_edit:
+            from .studio_history import Watcher
+            history = Watcher(new_root)
+            if (new_root / 'settings/daily-capture.json').is_file():
+                from .daily_learning import CaptureService
+                daily = CaptureService(new_root)
+        prev_agent = getattr(server, 'discussion_agent', None)
+        if prev_agent is not None:
+            from .discussion_agent import DiscussionAgent
+            next_agent = DiscussionAgent(
+                new_root, prev_agent.host, current_root=lambda: server.kb_root
+            )
         current_config = config.load_config()
         current_config['knowledge_base_path'] = str(Path(value.strip()).expanduser().absolute())
         try:
-            history.start()
+            if history is not None:
+                history.start()
             if daily is not None:
                 daily.start()
+            if next_agent is not None:
+                next_agent.start()
             config.save_config(current_config)
         except Exception:
-            history.stop()
+            if history is not None:
+                history.stop()
             if daily is not None:
                 daily.stop()
+            if next_agent is not None:
+                next_agent.stop()
             raise
-        for key in ('history_service', 'daily_service'):
+        for key in ('history_service', 'daily_service', 'discussion_agent'):
             service = getattr(server, key, None)
             if service is not None:
                 service.stop()
             setattr(server, key, None)
         server.kb_root = new_root
-        server.history_service = history
+        if history is not None:
+            server.history_service = history
         if daily is not None:
             server.daily_service = daily
+        if next_agent is not None:
+            server.discussion_agent = next_agent
+        if getattr(server, 'mode', 'reader') == 'collaboration' and getattr(server, 'session_id', None):
+            from . import identity, mail
+            mail.register_session(
+                new_root, server.session_id, 'human',
+                scope='mail-ui', machine_id=identity.normalise_machine_id(),
+            )
         return libraries(new_root)
 
 
