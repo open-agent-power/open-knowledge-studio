@@ -617,10 +617,10 @@ def md_to_html(body: str, *, image_renderer=None) -> str:
     if image_renderer is not None:
         # Use the same prose boundary as the image endpoint. Extract before
         # block parsing so multiline comments/code cannot become resources.
-        matches = list(mail_media.IMAGE.finditer(mail_media.prose_only(body)))
-        for match in reversed(matches):
-            images.append(image_renderer(html.unescape(match.group(2)), html.unescape(match.group(1))))
-            body = body[:match.start()] + f"\x02image{len(images) - 1}\x03" + body[match.end():]
+        matches = mail_media.find_images(body)
+        for start, end, target, label in reversed(matches):
+            images.append(image_renderer(target, label))
+            body = body[:start] + f"\x02image{len(images) - 1}\x03" + body[end:]
     lines = body.split("\n")
     out: list[str] = []
     paragraph: list[str] = []

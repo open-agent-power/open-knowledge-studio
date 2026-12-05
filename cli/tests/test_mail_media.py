@@ -246,3 +246,24 @@ def test_jpeg_application_trailer_is_preserved_after_end_marker(kb):
     write_note(kb, "![photo](../raw/photo.jpg)")
     data, mime = mail_media.read_image(kb, "wiki/a.md", "raw/photo.jpg")
     assert mime == "image/jpeg" and data == jpeg
+
+
+def test_obsidian_wikilink_images_render_safely_and_ignore_code_fences(kb):
+    body = (
+        "```markdown\n![[raw/screen shot.png]]\n```\n\n"
+        "![[raw/screen shot.png|400x300]]\n\n"
+        "![[raw/screen shot.png|System Diagram]]\n\n"
+        "![[../outside.png]]\n"
+    )
+    write_note(kb, body)
+    refs = mail_media.referenced_images(kb, kb / "wiki/a.md")
+    assert refs == {(kb / "raw/screen shot.png").resolve()}
+    assert mail_media.read_image(kb, "wiki/a.md", "raw/screen shot.png")[0] == PNG
+
+    item = _memory_item(kb, "wiki/a.md")
+    markup = item["body_html"]
+    assert markup.count("<img ") == 2
+    assert 'alt="screen shot.png"' in markup
+    assert 'alt="System Diagram"' in markup
+    assert "image-unavailable" in markup
+    assert "<pre><code>![[raw/screen shot.png]]</code></pre>" in markup
