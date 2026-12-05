@@ -745,6 +745,17 @@ class Handler(BaseHTTPRequestHandler):
     def send_html(self, status, markup):
         self._send_bytes(status, "text/html; charset=utf-8", markup.encode("utf-8"), csp=WIKI_PAGE_CSP)
 
+    def _drain_post_body(self, length: int, limit: int = 12 * 1024 * 1024) -> None:
+        if length <= 0:
+            return
+        self.connection.settimeout(1)
+        remaining = min(length, limit)
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
     def read_json(self, max_bytes=65536):
         raw_length = self.headers.get("Content-Length", "0") or "0"
         try:
@@ -753,8 +764,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("invalid Content-Length header") from exc
         if length <= 0 or length > max_bytes:
             if length > 0:
-                self.connection.settimeout(1)
-                self.rfile.read(min(length, 131072))
+                with contextlib.suppress(OSError):
+                    self._drain_post_body(length)
             raise ValueError(f"request body must be between 1 and {max_bytes} bytes")
         value = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(value, dict):
@@ -765,9 +776,7 @@ class Handler(BaseHTTPRequestHandler):
         """Consume a bounded request body before sending a JSON rejection."""
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            self.connection.settimeout(1)
-            if 0 < length <= 65536:
-                self.rfile.read(length)
+            self._drain_post_body(length)
         except (ValueError, OSError):
             pass
         self.send_json(status, {"error": message, **details})
