@@ -113,6 +113,24 @@ def test_kb_root_context_and_workspace_invoke_thread_isolation_and_goal_boost(
         else:
             assert slugs == ["nebula-only"]
 
+    # Synchronized barrier cold-start: 8 threads opening & indexing a brand-new fts5.db simultaneously.
+    import threading
+    kb_cold = _init_kb(tmp_path / "kb-cold")
+    (kb_cold / "wiki/computing/concepts/cold-start.md").write_text(
+        "---\ntitle: Simultaneous WAL init\ntype: concept\narea: computing\nstatus: active\nhuman_reviewed_at: '2026-12-01'\n---\n\nConcurrent中文分词与WAL初始化验证。\n",
+        encoding="utf-8",
+    )
+    barrier = threading.Barrier(8)
+
+    def _cold_worker(_idx: int) -> list[str]:
+        barrier.wait(timeout=10)
+        out = workspace.invoke(kb_cold, "query", {"query": "Simultaneous WAL"})
+        return [h["slug"] for h in out["knowledge"]]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        cold_results = list(pool.map(_cold_worker, range(8)))
+    assert all(slugs == ["cold-start"] for slugs in cold_results)
+
 
 def test_switch_personal_rebinds_discussion_agent_and_rolls_back_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -186,9 +204,11 @@ def test_studio_history_observe_utf8_and_corrupt_checkpoint_recovery(tmp_path: P
     assert len(obs_files) == 1
 
     # Corrupt observed checkpoint; next observe should self-heal instead of raising JSONDecodeError.
+    from datetime import datetime
     obs_files[0].write_bytes(b"{corrupt\xff")
     studio_history.observe(kb, rel, "# 中文讨论标题\n\n- [x] 待办事项一\n")
-    events = studio_history.events(kb, "2026-12-04", "discuss")
+    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    events = studio_history.events(kb, today, "discuss")
     assert len(events) >= 2
 
 
@@ -241,7 +261,7 @@ def test_fts5_and_fusion_busy_timeout_and_context_manager_close(tmp_path: Path) 
     kb = _init_kb(tmp_path / "kb")
     with FTS5Backend(root=str(kb)) as backend:
         timeout = backend._conn.execute("PRAGMA busy_timeout").fetchone()
-        assert timeout is not None and int(timeout[0]) == 5000
+        assert timeout is not None and int(timeout[0]) == 30000
 
     with pytest.raises(sqlite3.ProgrammingError):
         backend._conn.execute("SELECT 1")

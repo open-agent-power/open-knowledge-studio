@@ -17,14 +17,33 @@ Adapted: tree-node → markdown-node（## heading 切分, column weights).
 """
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import os
 import re
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
 from . import SearchHit
+
+_db_lock_guard = threading.Lock()
+_db_locks: dict[str, threading.RLock] = {}
+
+
+@contextlib.contextmanager
+def _db_thread_lock(db_path: str):
+    """Serialize same-process WAL/schema init and writes per SQLite file."""
+    if not db_path or db_path == ":memory:":
+        yield
+        return
+    key = os.path.normcase(os.path.abspath(db_path))
+    with _db_lock_guard:
+        lock = _db_locks.setdefault(key, threading.RLock())
+    with lock:
+        yield
 
 # ── Markdown 解析（CV from TreeSearch parse_md_node_text）──
 
@@ -38,11 +57,12 @@ _FTS5_OPERATORS = {"AND", "OR", "NOT", "NEAR"}
 _DEFAULT_WEIGHTS = {"title": 5.0, "body": 1.0, "tags": 3.0, "code_blocks": 0.5}
 
 
+@functools.lru_cache(maxsize=1)
 def _check_fts5() -> bool:
     """检测当前 SQLite 是否支持 FTS5（CPython 多数发行版自带，但部分精简版没有）。"""
     try:
-        c = sqlite3.connect(":memory:")
-        c.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+        with contextlib.closing(sqlite3.connect(":memory:")) as c:
+            c.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
         return True
     except sqlite3.OperationalError:
         return False
@@ -177,12 +197,21 @@ class FTS5Backend:
             # Create only the local derived-state directory before opening it.
             os.makedirs(os.path.dirname(os.path.abspath(self._db_path)), exist_ok=True)
         self._weights = {**_DEFAULT_WEIGHTS, **(weights or {})}
-        self._conn = sqlite3.connect(self._db_path, timeout=5.0)
-        self._conn.execute("PRAGMA busy_timeout=5000")
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._use_fts5 = _check_fts5()
-        self._init_db()
+        with _db_thread_lock(self._db_path):
+            self._conn = sqlite3.connect(self._db_path, timeout=30.0)
+            try:
+                self._conn.execute("PRAGMA busy_timeout=30000")
+                if self._db_path != ":memory:":
+                    mode_row = self._conn.execute("PRAGMA journal_mode").fetchone()
+                    if not mode_row or str(mode_row[0]).lower() != "wal":
+                        self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+                self._init_db()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    self._conn.close()
+                raise
         # Explicit overrides apply to this instance while its source is unchanged.
         self._source_fingerprint: str | None = None
 
@@ -298,14 +327,15 @@ class FTS5Backend:
         Content changes replace FTS rows. State/classification changes update
         only the metadata row. Complete snapshots remove absent pages.
         """
-        with self._conn:
-            self._conn.execute("BEGIN IMMEDIATE")
-            source_snapshot = self._conn.execute(
-                "SELECT value FROM meta WHERE key='wiki_fingerprint'"
-            ).fetchone()
-            self._index_pages(pages, complete=complete)
-            # Keep this override local to this instance while its source is unchanged.
-            self._conn.execute("UPDATE meta SET value='' WHERE key='wiki_fingerprint'")
+        with _db_thread_lock(self._db_path):
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                source_snapshot = self._conn.execute(
+                    "SELECT value FROM meta WHERE key='wiki_fingerprint'"
+                ).fetchone()
+                self._index_pages(pages, complete=complete)
+                # Keep this override local to this instance while its source is unchanged.
+                self._conn.execute("UPDATE meta SET value='' WHERE key='wiki_fingerprint'")
         if source_snapshot and source_snapshot[0]:
             self._source_fingerprint = source_snapshot[0]
 
@@ -464,33 +494,34 @@ class FTS5Backend:
             return  # 新鲜，跳过
         from ..store import parse_wiki_file
 
-        with self._conn:
-            # Serialize refreshes before reading source files, then recheck after waiting.
-            self._conn.execute("BEGIN IMMEDIATE")
-            current = self._wiki_fingerprint()
-            row = self._conn.execute(
-                "SELECT value FROM meta WHERE key='wiki_fingerprint'"
-            ).fetchone()
-            if current == (row[0] if row else "") or current == self._source_fingerprint:
-                return
-            pages, complete = [], True
-            for path in (Path(root) / "wiki").rglob("*.md"):
-                if path.name == "INDEX.md":
-                    continue
-                try:
-                    page = parse_wiki_file(path, strict=True)
-                except OSError:
-                    complete = False
-                    continue
-                if page:
-                    pages.append(page)
-            self._index_pages(pages, complete=True)
-            # Source edits during the read leave the cache stale for the next recall.
-            marker = current if complete and current == self._wiki_fingerprint() else ""
-            self._conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-                ("wiki_fingerprint", marker),
-            )
+        with _db_thread_lock(self._db_path):
+            with self._conn:
+                # Serialize refreshes before reading source files, then recheck after waiting.
+                self._conn.execute("BEGIN IMMEDIATE")
+                current = self._wiki_fingerprint()
+                row = self._conn.execute(
+                    "SELECT value FROM meta WHERE key='wiki_fingerprint'"
+                ).fetchone()
+                if current == (row[0] if row else "") or current == self._source_fingerprint:
+                    return
+                pages, complete = [], True
+                for path in (Path(root) / "wiki").rglob("*.md"):
+                    if path.name == "INDEX.md":
+                        continue
+                    try:
+                        page = parse_wiki_file(path, strict=True)
+                    except OSError:
+                        complete = False
+                        continue
+                    if page:
+                        pages.append(page)
+                self._index_pages(pages, complete=True)
+                # Source edits during the read leave the cache stale for the next recall.
+                marker = current if complete and current == self._wiki_fingerprint() else ""
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    ("wiki_fingerprint", marker),
+                )
         self._source_fingerprint = None
 
     def _build_match_expr(self, query: str) -> str | None:
