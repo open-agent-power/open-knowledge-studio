@@ -315,7 +315,30 @@ def recall_cmd(
         from rich.panel import Panel
         console.print(Panel(item['body'], title=item['title'], subtitle=item['url'], expand=False))
     if not result["episodic"] and not result["knowledge"] and not result.get('team_knowledge'):
-        console.print("[dim]No results from either path.[/dim]")
+        diag = result.get("diagnostics", {})
+        if diag.get("abstained") and diag.get("min_score") is not None:
+            console.print(f"[dim]Abstained: all candidates scored below min_score ({diag['min_score']}).[/dim]")
+        else:
+            console.print("[dim]No results from either path.[/dim]")
+    summary = result.get("diagnostics", {}).get("score_summary")
+    if explain and isinstance(summary, dict):
+        parts = [
+            f"Explain: backend={summary.get('backend')} ({summary.get('score_scale')})",
+            f"top_score={summary.get('top_score')}",
+            f"min_score={summary.get('min_score')}",
+            f"kept={summary.get('kept_count')}/{summary.get('candidate_count')}",
+        ]
+        if summary.get("max_dropped_score") is not None:
+            parts.append(f"max_dropped={summary['max_dropped_score']}")
+        if result.get("diagnostics", {}).get("abstained"):
+            parts.append("abstained=true")
+        console.print(" | ".join(parts), markup=False)
+        if summary.get("score_scale") == "bm25_unbounded" and summary.get("min_score") == 0:
+            console.print(
+                "Tip: FTS5 BM25 scores scale with KB size; calibrate --floor / recall.min_score "
+                "via 'oks eval recall --min-score' (typically 8-14).",
+                markup=False,
+            )
 
 
 # ── Root aliases ─────────────────────────────────────────────────

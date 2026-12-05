@@ -186,6 +186,28 @@ def test_recall_min_score_and_cli_floor_abstention(tmp_path, monkeypatch):
         "---\n\nUse WAL mode and busy_timeout to handle concurrent SQLite readers cleanly.\n",
         encoding="utf-8",
     )
+    (tmp_path / "wiki/computing/concepts/20260901-unrelated-cache.md").write_text(
+        "---\n"
+        "slug: 20260901-unrelated-cache\n"
+        "title: Caching Overview\n"
+        "type: concept\n"
+        "area: computing\n"
+        "status: active\n"
+        "importance: 0.6\n"
+        "---\n\nLRU cache eviction policies for memory-bounded key-value stores.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "wiki/computing/concepts/20260901-unrelated-queue.md").write_text(
+        "---\n"
+        "slug: 20260901-unrelated-queue\n"
+        "title: Message Queue Notes\n"
+        "type: concept\n"
+        "area: computing\n"
+        "status: active\n"
+        "importance: 0.5\n"
+        "---\n\nDead-letter topics and consumer backoff scheduling.\n",
+        encoding="utf-8",
+    )
     (tmp_path / "raw/note.md").write_text(
         "# Raw Note\n\nSQLite WAL note mentioning busy_timeout.\n",
         encoding="utf-8",
@@ -625,3 +647,89 @@ def test_fts5_slug_keywords_boost_generic_titles_without_date_noise(tmp_path):
     hits = backend.search("zephyr telemetry ops", limit=2)
     backend.close()
     assert hits and hits[0].slug == "20260901-zephyr-telemetry-ops"
+
+
+def test_recall_explain_reports_score_summary_and_abstention_details(tmp_path, monkeypatch):
+    from knowledge_studio import cli
+
+    _make_kb(tmp_path)
+    (tmp_path / "wiki/computing/strategies/20260901-sqlite-wal.md").write_text(
+        "---\n"
+        "slug: 20260901-sqlite-wal\n"
+        "title: SQLite WAL Locking Strategy\n"
+        "type: strategy\n"
+        "area: computing\n"
+        "status: active\n"
+        "importance: 0.8\n"
+        "---\n\nUse WAL mode and busy_timeout to handle concurrent SQLite readers cleanly.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "wiki/computing/concepts/20260901-unrelated-cache.md").write_text(
+        "---\n"
+        "slug: 20260901-unrelated-cache\n"
+        "title: Caching Overview\n"
+        "type: concept\n"
+        "area: computing\n"
+        "status: active\n"
+        "importance: 0.6\n"
+        "---\n\nLRU cache eviction policies for memory-bounded key-value stores.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "wiki/computing/concepts/20260901-unrelated-queue.md").write_text(
+        "---\n"
+        "slug: 20260901-unrelated-queue\n"
+        "title: Message Queue Notes\n"
+        "type: concept\n"
+        "area: computing\n"
+        "status: active\n"
+        "importance: 0.5\n"
+        "---\n\nDead-letter topics and consumer backoff scheduling.\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("OKS_ROOT", str(tmp_path))
+    monkeypatch.setenv("COLUMNS", "220")
+
+    json_res = CliRunner().invoke(
+        cli.app,
+        ["recall", "SQLite WAL", "--explain", "--format", "json"],
+    )
+    assert json_res.exit_code == 0
+    payload = json.loads(json_res.stdout)
+    summary = payload["diagnostics"]["score_summary"]
+    assert summary["backend"] == "fts5"
+    assert summary["score_scale"] == "bm25_unbounded"
+    assert summary["min_score"] == 0.0
+    assert summary["candidate_count"] == 1
+    assert summary["kept_count"] == 1
+    assert summary["top_score"] > 0
+    assert summary["min_kept_score"] == summary["top_score"]
+    assert summary["max_dropped_score"] is None
+
+    text_res = CliRunner().invoke(cli.app, ["recall", "SQLite WAL", "--explain"])
+    assert text_res.exit_code == 0
+    normalized_text = " ".join(text_res.stdout.split())
+    assert "Explain: backend=fts5 (bm25_unbounded)" in normalized_text
+    assert "kept=1/1" in normalized_text
+    assert "calibrate --floor / recall.min_score" in normalized_text
+
+    floor_val = round(float(summary["top_score"]) + 100.0, 2)
+    abstained_res = CliRunner().invoke(
+        cli.app,
+        ["recall", "SQLite WAL", "--floor", str(floor_val), "--explain"],
+    )
+    assert abstained_res.exit_code == 0
+    normalized_abstained = " ".join(abstained_res.stdout.split())
+    assert f"Abstained: all candidates scored below min_score ({floor_val})." in normalized_abstained
+    assert f"max_dropped={summary['top_score']}" in normalized_abstained
+    assert "abstained=true" in normalized_abstained
+    assert "calibrate --floor" not in normalized_abstained
+
+
+def test_packaged_recall_yaml_documents_min_score_and_stays_in_sync():
+    repo_root = Path(__file__).resolve().parents[2]
+    src_yaml = repo_root / "assets/settings/recall.yaml"
+    pkg_yaml = repo_root / "cli/knowledge_studio/_assets/settings/recall.yaml"
+    assert src_yaml.read_text(encoding="utf-8") == pkg_yaml.read_text(encoding="utf-8")
+    loaded = yaml.safe_load(src_yaml.read_text(encoding="utf-8"))
+    assert loaded["recall"]["min_score"] == 0.0

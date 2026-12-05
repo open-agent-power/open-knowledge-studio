@@ -4,7 +4,11 @@
 # （posttool.floor=0.9 是 dead config，被 signal_rel_floor=2.5 覆盖；posttool.topn
 # 统一到 recall.topn，signal 过滤后通常 <3 影响小）。
 recall:
+  # floor applies to legacy/native & hook heuristics; min_score=0.0 disables
+  # recall abstention. FTS5 BM25 scores scale with KB size/IDF (typically 8-14);
+  # calibrate via `oks recall --explain` or `oks eval recall --min-score`.
   floor: 0.7
+  min_score: 0.0
   topn: 3
   minlen: 6
   cooldown: 10

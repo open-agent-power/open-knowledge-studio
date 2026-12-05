@@ -442,6 +442,60 @@ def _resolve_min_score(min_score: float | None, params: dict | None = None) -> f
     return value
 
 
+_BACKEND_SCORE_SCALES = {
+    "fts5": "bm25_unbounded",
+    "native": "native_heuristic",
+    "legacy": "native_heuristic",
+    "fusion": "normalized_0_1",
+    "embedding": "cosine_similarity",
+}
+
+
+def _score_scale_for_backend(backend_name: str) -> str:
+    return _BACKEND_SCORE_SCALES.get(str(backend_name or "").strip().lower(), "backend_defined")
+
+
+def _record_score_summary(
+    diagnostics: dict[str, Any] | None,
+    *,
+    backend_name: str,
+    pre_filter_hits: list[dict[str, Any]],
+    kept_hits: list[dict[str, Any]],
+    effective_min_score: float,
+    explain: bool,
+) -> None:
+    if diagnostics is None or (not explain and effective_min_score <= 0):
+        return
+    kept_ids = {id(item) for item in kept_hits}
+    pre_scores = [
+        float(item["relevance"])
+        for item in pre_filter_hits
+        if isinstance(item.get("relevance"), (int, float)) and not isinstance(item.get("relevance"), bool)
+    ]
+    kept_scores = [
+        float(item["relevance"])
+        for item in kept_hits
+        if isinstance(item.get("relevance"), (int, float)) and not isinstance(item.get("relevance"), bool)
+    ]
+    dropped_scores = [
+        float(item["relevance"])
+        for item in pre_filter_hits
+        if id(item) not in kept_ids
+        and isinstance(item.get("relevance"), (int, float))
+        and not isinstance(item.get("relevance"), bool)
+    ]
+    diagnostics["score_summary"] = {
+        "backend": backend_name,
+        "score_scale": _score_scale_for_backend(backend_name),
+        "min_score": round(effective_min_score, 4),
+        "candidate_count": len(pre_filter_hits),
+        "kept_count": len(kept_hits),
+        "top_score": round(max(pre_scores), 4) if pre_scores else None,
+        "min_kept_score": round(min(kept_scores), 4) if kept_scores else None,
+        "max_dropped_score": round(max(dropped_scores), 4) if dropped_scores else None,
+    }
+
+
 def _filter_hits_by_min_score(
     hits: list[dict[str, Any]],
     threshold: float,
@@ -1118,12 +1172,22 @@ def _recall_knowledge_via_backend(
             entry["body_preview"] = str(p.get("skill_description") or "")
             entry["load_command"] = f"oks skills load {p['skill_id']} --version {p['skill_version']}"
         results.append(entry)
+    pre_filter = list(results)
     if effective_min_score > 0:
         results, dropped_below = _filter_hits_by_min_score(results, effective_min_score)
         diagnostics["min_score"] = effective_min_score
         if dropped_below:
             diagnostics.setdefault("filtered", {})["below_min_score"] = dropped_below
         diagnostics["abstained"] = len(results) == 0
+    actual_backend = (diagnostics.get("actual_backends") or [search_backend or "fts5"])[0]
+    _record_score_summary(
+        diagnostics,
+        backend_name=actual_backend,
+        pre_filter_hits=pre_filter,
+        kept_hits=results,
+        effective_min_score=effective_min_score,
+        explain=explain,
+    )
     return _apply_budget(results, params)
 
 
@@ -1244,6 +1308,7 @@ def _recall_knowledge_with_context(
             entry["goal_matches"] = components["goal_matches"]
         results.append(entry)
 
+    pre_filter = list(results)
     if effective_min_score > 0:
         results, dropped_below = _filter_hits_by_min_score(results, effective_min_score)
         if diagnostics is not None:
@@ -1253,6 +1318,14 @@ def _recall_knowledge_with_context(
                 if isinstance(filtered, dict):
                     filtered["below_min_score"] = dropped_below
             diagnostics["abstained"] = len(results) == 0
+    _record_score_summary(
+        diagnostics,
+        backend_name="native",
+        pre_filter_hits=pre_filter,
+        kept_hits=results,
+        effective_min_score=effective_min_score,
+        explain=explain,
+    )
 
     return _apply_budget(results, params)
 
