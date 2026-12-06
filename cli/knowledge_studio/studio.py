@@ -136,6 +136,17 @@ def _outline(body, offset):
     return rows
 
 
+def _scope_preview(body, limit=100):
+    for raw in (body or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("```"):
+            continue
+        cleaned = re.sub(r"^(?:[-+*]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+|>\s*)", "", line).strip()
+        if cleaned:
+            return cleaned[:limit]
+    return ""
+
+
 def scopes(root, kind="goal"):
     result, warnings = [], []
     if kind not in {"goal", "discuss"}:
@@ -152,7 +163,8 @@ def scopes(root, kind="goal"):
             relative = path.relative_to(root).as_posix()
             try:
                 _path(root, relative, goal=kind != "discuss")
-                read, _, _, _ = _read_document(root, relative)
+                read, _, body, _ = _read_document(root, relative)
+                read = {**read, 'preview': _scope_preview(body)}
             except (OSError, ValueError, UnicodeError, yaml.YAMLError):
                 warnings.append(relative + ': unavailable')
                 continue
@@ -161,7 +173,7 @@ def scopes(root, kind="goal"):
         for scope, items in grouped.items():
             first = next((p for p in items if Path(p['path']).stem.lower() in {'index', 'readme'}), items[0])
             result.append({'path': scope, 'title': first['title'], 'entry': first['path'],
-                           'files': [{'path': p['path'], 'title': p['title'], 'date': document_date(p['path'])} for p in items]})
+                           'files': [{'path': p['path'], 'title': p['title'], 'date': document_date(p['path']), 'preview': p.get('preview', '')} for p in items]})
     return {'scopes': result, 'warnings': warnings}
 
 

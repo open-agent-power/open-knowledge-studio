@@ -403,3 +403,84 @@ test("Quick search Cmd+K palette searches, shows snippets/abstention, and jumps 
   await settle();
   assert.match(dialog.textContent, /已拒答：全部候选低于阈值 min_score=10/);
 });
+
+
+test("Date picker renders month calendar with active-day dots, filters history, and populates empty days", async () => {
+  const dom = makeDom();
+  const dialog = dom.$("datePickerDialog");
+  dialog.open = false;
+  dialog.showModal = function () { this.open = true; };
+  dialog.close = function () { this.open = false; };
+  const dateChanges = [];
+  const selectedRecords = [];
+  const scopeListeners = {};
+  dom.$("scope").addEventListener = (type, fn) => { scopeListeners[type] = fn; };
+
+  const state = { tab: "discuss", discuss: "history", date: "2026-12-06" };
+  const api = {
+    async request(url) {
+      assert.match(url, /\/api\/studio\/scopes\?kind=discuss/);
+      return {
+        scopes: [
+          {
+            path: "profiles/discuss/2026/12/03",
+            files: [{ path: "profiles/discuss/2026/12/03/a.md", title: "FTS5 Tradeoff", date: "2026-12-03", preview: "Measure before merging" }],
+          },
+          {
+            path: "profiles/discuss/2026/12/05",
+            files: [{ path: "profiles/discuss/2026/12/05/b.md", title: "Web UX Review", date: "2026-12-05", preview: "Need calendar picker" }],
+          },
+        ],
+      };
+    },
+  };
+  const code = source("studio/date-picker.js").replace("export function createDatePicker", "function createDatePicker");
+  const sandbox = { URLSearchParams, Date, Map, Set, Array, Object, String, Number };
+  vm.runInNewContext(code + "\nthis.createDatePicker = createDatePicker;", sandbox);
+  const picker = sandbox.createDatePicker({
+    dom, state, api,
+    actions: {
+      status() {},
+      changeDate: async (d) => { dateChanges.push(d); },
+      selectDatedRecord: async (d, p) => { selectedRecords.push({ d, p }); },
+      inspect: async () => {},
+    },
+  });
+
+  // Clicking #scope opens calendar dialog and suppresses native popup
+  let prevented = false;
+  scopeListeners.click({ preventDefault() { prevented = true; } });
+  await settle();
+  assert.equal(prevented, true);
+  assert.equal(dialog.open, true);
+
+  // Calendar marks 2026-12-03 and 2026-12-05 with .has-records
+  const markedDays = dialog.querySelectorAll("button.calendar-day.has-records");
+  assert.equal(markedDays.length, 2);
+
+  // Filter cross-day list by keyword and click match -> calls selectDatedRecord
+  const searchInput = dialog.querySelector("input");
+  searchInput.value = "calendar";
+  searchInput.oninput();
+  const matchedCards = dialog.querySelectorAll("button.dated-record-card");
+  assert.equal(matchedCards.length, 1);
+  assert.match(matchedCards[0].textContent, /Web UX Review/);
+  matchedCards[0].onclick();
+  await settle();
+  assert.deepEqual(selectedRecords, [{ d: "2026-12-05", p: "profiles/discuss/2026/12/05/b.md" }]);
+  assert.equal(dialog.open, false);
+
+  // Clicking a calendar cell calls changeDate cleanly
+  await picker.open();
+  await settle();
+  const day3 = dialog.querySelectorAll("button.calendar-day.has-records").find((b) => b.textContent.includes("3"));
+  day3.onclick();
+  await settle();
+  assert.deepEqual(dateChanges, ["2026-12-03"]);
+
+  // Empty day overview renders cross-day cards
+  const container = dom.$("content");
+  await picker.renderEmptyDayOverview(container, "discuss");
+  assert.match(container.textContent, /全部历史讨论/);
+  assert.match(container.textContent, /FTS5 Tradeoff/);
+});

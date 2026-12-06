@@ -196,6 +196,7 @@ def test_mail_web_fs_read_render_html_and_settings_min_score(tmp_path):
     assert saved["values"]["recall_min_score"] == 11.5
 
     assert "/studio/quick-search.js" in mail_web.FILES
+    assert "/studio/date-picker.js" in mail_web.FILES
     server = mail_web.create_server(kb, 0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -216,3 +217,30 @@ def test_mail_web_fs_read_render_html_and_settings_min_score(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_studio_scopes_include_body_preview_for_calendar_and_cross_day_history(tmp_path):
+    kb = tmp_path / "kb"
+    _init_min_kb(kb)
+    (kb / "profiles/discuss/2026/12/03").mkdir(parents=True)
+    (kb / "profiles/discuss/2026/12/03/arch-tradeoff.md").write_text(
+        "# Cache Architecture Tradeoff\n\n## Decision\n\nKeep FTS5 as default and measure with eval compare.\n",
+        encoding="utf-8",
+    )
+    (kb / "profiles/goals/2026/12/05").mkdir(parents=True)
+    (kb / "profiles/goals/2026/12/05/release-prep.md").write_text(
+        "---\ntype: goal\nstatus: active\n---\n\n# PR Release Prep\n\n- [ ] Verify wheel and sdist assets cleanly.\n",
+        encoding="utf-8",
+    )
+
+    discuss_scopes = studio.scopes(kb, "discuss")
+    d_files = [f for s in discuss_scopes["scopes"] for f in s["files"]]
+    assert len(d_files) == 1
+    assert d_files[0]["date"] == "2026-12-03"
+    assert "Keep FTS5 as default" in d_files[0]["preview"]
+
+    goal_scopes = studio.scopes(kb, "goal")
+    g_files = [f for s in goal_scopes["scopes"] for f in s["files"]]
+    assert len(g_files) == 1
+    assert g_files[0]["date"] == "2026-12-05"
+    assert "Verify wheel and sdist assets cleanly." in g_files[0]["preview"]

@@ -8,6 +8,7 @@ import { createGoalsView } from "./studio/goals.js";
 import { createLearningView } from "./studio/learning.js";
 import { createSettingsView } from "./studio/settings.js";
 import { createQuickSearch } from "./studio/quick-search.js";
+import { createDatePicker } from "./studio/date-picker.js";
 /* The Studio owns navigation and file selection. Existing feature pages own
    knowledge reading, review, execution records, versions and telemetry. */
 (() => {
@@ -44,12 +45,17 @@ import { createQuickSearch } from "./studio/quick-search.js";
     inspect,
     navigate,
     openKnowledgeNode,
+    changeDate,
+    selectDatedRecord,
     updateRoute,
     setDiscussionMode,
   };
   const librariesView = createLibrariesView({ dom, actions, api });
   const quickSearchView = typeof createQuickSearch === "function"
     ? createQuickSearch({ dom, state, actions, api })
+    : null;
+  const datePickerView = typeof createDatePicker === "function"
+    ? createDatePicker({ dom, state, actions, api })
     : null;
   $("instance").onclick = () => librariesView.open();
   const settingsView = createSettingsView({
@@ -292,12 +298,15 @@ import { createQuickSearch } from "./studio/quick-search.js";
       ? (state.tab === "goals" ? "新增目标" : "当天新增讨论文件（同一天可有多个主题）")
       : "当前只读，请使用启用本地编辑的连接";
     $("previousDay").hidden = $("nextDay").hidden = state.tab === "learning";
+    if ($("openDatePicker")) $("openDatePicker").hidden = !dated;
     document.title =
       "OKS · " +
       { discuss: "讨论", goals: "目标", learning: "学习" }[state.tab];
     if (!writable()) $("newGoal").title = "当前只读，请使用启用本地编辑的连接";
-    if (state.tab === "discuss")
+    if (state.tab === "discuss") {
       $("previousDay").hidden = $("nextDay").hidden = state.discuss !== "history";
+      if ($("openDatePicker")) $("openDatePicker").hidden = state.discuss !== "history";
+    }
     $("content").replaceChildren();
     renderOnboarding({ dom, state, actions, api });
     updateRoute();
@@ -307,12 +316,18 @@ import { createQuickSearch } from "./studio/quick-search.js";
     }
     if (!state.view || (state.tab === "discuss" && state.discuss === "history" && !state.view.entries?.length)) {
       $("content").append(
-        el("div", "empty", state.tab === "discuss" ? "暂无讨论" : "暂无目标"),
+        el("div", "empty", state.tab === "discuss" ? "当前日期暂无讨论" : "当前日期暂无目标"),
       );
+      if (state.tab === "discuss" && state.discuss === "history")
+        void datePickerView?.renderEmptyDayOverview($("content"), "discuss");
       return;
     }
     if (state.tab === "discuss") renderDiscussion();
-    else renderGoals();
+    else {
+      renderGoals();
+      if (state.tab === "goals" && !state.view?.entries?.length)
+        void datePickerView?.renderEmptyDayOverview($("content"), "goal");
+    }
   }
   function scopeFile(path) {
     if (state.view?.files[path]?.kind === "goal") {
@@ -442,6 +457,20 @@ import { createQuickSearch } from "./studio/quick-search.js";
     try {
       if (state.tab === "learning") render();
       else await loadView(true);
+    } catch (e) { status(e.message); render(); }
+  }
+  async function selectDatedRecord(date, filePath) {
+    if (!canLeave()) return;
+    state.date = date;
+    await selectDate();
+    state.selected = filePath || "";
+    if (state.tab === "goals") state.mode = "list";
+    state.view = null;
+    try {
+      await loadView(true);
+      if (filePath && state.tab === "discuss" && !state.view?.files?.[filePath]?.kind?.includes?.("goal")) {
+        await inspect(filePath);
+      }
     } catch (e) { status(e.message); render(); }
   }
   $("scope").onchange = event => { void changeDate(event.target.value); };

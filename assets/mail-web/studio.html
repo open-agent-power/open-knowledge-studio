@@ -37,7 +37,7 @@
     <main>
       <div id="scopeBar">
         <label for="scope">日期</label
-        ><button id="previousDay" type="button" aria-label="上一天" title="上一天">‹</button><input id="scope" type="date" aria-label="日期" /><button id="nextDay" type="button" aria-label="下一天" title="下一天">›</button><button
+        ><button id="previousDay" type="button" aria-label="上一天" title="上一天">‹</button><input id="scope" type="date" aria-label="日期" title="点击打开月历与全部历史记录" /><button id="nextDay" type="button" aria-label="下一天" title="下一天">›</button><button id="openDatePicker" type="button" class="soft date-picker-trigger" aria-label="打开日历与全部记录">日历与记录</button><button
           id="newGoal"
           title="新增目标 Markdown"
           aria-label="新增目标 Markdown"
@@ -103,5 +103,6 @@
       </form>
     </dialog>
     <dialog id="quickSearchDialog" class="quick-search-dialog" aria-label="全局知识检索"></dialog>
+    <dialog id="datePickerDialog" class="date-picker-dialog" aria-label="日期与历史记录"></dialog>
   </body>
 </html>
