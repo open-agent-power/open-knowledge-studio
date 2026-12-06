@@ -709,6 +709,21 @@ def _assemble_bundle(
         source_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(primary_src, source_dest)
 
+        # ── Copy staged attachment assets (e.g. archived local images) → assets/ ──
+        staged_assets = artifacts_dir / "assets"
+        if staged_assets.is_dir():
+            staged_root = staged_assets.resolve()
+            for asset_file in sorted(staged_assets.rglob("*")):
+                if asset_file.is_dir() or asset_file.is_symlink():
+                    continue
+                resolved_asset = asset_file.resolve()
+                if not resolved_asset.is_relative_to(staged_root):
+                    continue
+                rel_asset = asset_file.relative_to(staged_assets)
+                dest_asset = output / "assets" / rel_asset
+                dest_asset.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(resolved_asset, dest_asset)
+
         # ── content.md — text rendering ──
         # Resolve text-vs-binary by checking, in order:
         #   1. media_type (explicit)
