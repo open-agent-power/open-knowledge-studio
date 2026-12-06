@@ -929,6 +929,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = studio.scopes(self.kb_root, query.get("kind", ["goal"])[0])
                 elif route == '/api/studio/view':
                     result = studio.day_view(self.kb_root, query.get('kind',['goal'])[0], query['date'][0]) if 'date' in query else studio.view(self.kb_root, query.get('scope', [''])[0])
+                    for item in result.get('files', {}).values():
+                        if item.get('kind') == 'discuss' and isinstance(item.get('text'), str):
+                            meta, body, _ = studio._markdown(item['text'])
+                            item['body_html'] = mail_media.render_body(self.kb_root, item['path'], meta, body, md_to_html) if item.get('path') else md_to_html(body)
                 elif route == '/api/studio/revision':
                     result = studio.revision_view(self.kb_root, query.get('id',[''])[0])
                     for item in result['files'].values():

@@ -213,6 +213,18 @@ def test_mail_web_fs_read_render_html_and_settings_min_score(tmp_path):
         assert "/api/mail/knowledge-image?" in payload["rendered_html"]
         assert "content" in payload["result"]
         assert payload["trace"]["output_sha256"]
+
+        # Verify /api/studio/view also renders body_html for dated discuss entries
+        (kb / "profiles/discuss/2026/12/06").mkdir(parents=True, exist_ok=True)
+        (kb / "profiles/discuss/2026/12/06/topic.md").write_text(
+            "# Daily Topic\n\n## Decision\n\nRender cleanly.\n",
+            encoding="utf-8",
+        )
+        view_qs = urlencode({"kind": "discuss", "date": "2026-12-06"})
+        with urlopen(f"{base}/api/studio/view?{view_qs}", timeout=5) as resp:
+            view_payload = json.load(resp)
+        d_file = view_payload["files"]["profiles/discuss/2026/12/06/topic.md"]
+        assert "<h3>Decision</h3>" in d_file["body_html"]
     finally:
         server.shutdown()
         server.server_close()

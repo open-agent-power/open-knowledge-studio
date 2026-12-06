@@ -50,21 +50,46 @@ export function createDiscussionView({ dom, state, actions, api, model }) {
     $("content").append(stage);
     let currentFrame = state.view;
     const graph = createSvgGraph(canvas, tools, (node) => {
-      detail.replaceChildren(el("strong", null, node.title));
+      const closeBtn = button("×", () => { detail.hidden = true; }, "graph-detail-close");
+      closeBtn.setAttribute("aria-label", "关闭详情");
+      closeBtn.title = "关闭 (Esc)";
+      const header = el("header", "graph-detail-header");
+      const actionsWrap = el("div", "graph-detail-actions");
+      if (node.path && !currentFrame.read_only && typeof actions.inspect === "function") {
+        const expandBtn = button("展开", () => {
+          detail.hidden = true;
+          void actions.inspect(node.path);
+        }, "soft");
+        expandBtn.title = "在完整阅读弹窗中打开";
+        actionsWrap.append(expandBtn);
+      }
+      actionsWrap.append(closeBtn);
+      header.append(el("strong", null, node.title), actionsWrap);
+      detail.replaceChildren(header);
       if (node.text) detail.append(el("p", null, node.text));
       const file = currentFrame.files?.[node.path];
       if (typeof file?.text === "string") {
-        detail.append(el("span", "tiny",
+        detail.append(el("div", "graph-detail-meta tiny",
           currentFrame.read_only ? "历史快照 · 只读" : "当前文件 · 只读"));
         if (typeof file.body_html === "string") {
           const body = el("article", "discussion-history-body markdown-body");
           body.innerHTML = file.body_html;
+          const first = body.firstElementChild;
+          if (first && /^H[1-6]$/.test(first.tagName) && first.textContent.trim() === node.title?.trim()) {
+            first.remove();
+          }
           detail.append(body);
         } else detail.append(el("pre", "discussion-history-body", file.text));
       }
-      if (node.path) detail.append(el("code", null, node.path));
+      if (node.path) detail.append(el("code", "graph-detail-path", node.path));
       detail.hidden = false;
     }, { button });
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && !detail.hidden) detail.hidden = true;
+    };
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("keydown", onKeyDown);
+    }
     const display = (view) => {
       currentFrame = view;
       const data = model.graph(view, true);
@@ -78,7 +103,14 @@ export function createDiscussionView({ dom, state, actions, api, model }) {
       onCurrent: () => display(state.view),
     });
     $("content").append(timeline.element);
-    dispose = () => { timeline.destroy(); graph.destroy(); update = null; };
+    dispose = () => {
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("keydown", onKeyDown);
+      }
+      timeline.destroy();
+      graph.destroy();
+      update = null;
+    };
   }
   function render() {
     if (state.discuss === "history") return renderHistory();
