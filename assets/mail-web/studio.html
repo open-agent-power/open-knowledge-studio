@@ -73,11 +73,18 @@
         <button id="saveTeamLibraries" type="button">保存</button>
       </footer>
     </dialog>
-    <dialog id="fileDialog">
-      <header>
-        <span id="fileTitle"></span
-        ><button id="closeFile" aria-label="关闭文件">×</button>
+    <dialog id="fileDialog" class="file-dialog">
+      <header class="file-dialog-header">
+        <div class="file-dialog-heading">
+          <span id="fileTitle"></span>
+          <code id="filePath" class="file-dialog-path"></code>
+        </div>
+        <div class="file-dialog-actions">
+          <button id="toggleFileMode" type="button" class="soft" hidden>源码</button>
+          <button id="closeFile" type="button" aria-label="关闭文件">×</button>
+        </div>
       </header>
+      <article id="fileBody" class="knowledge-body markdown-body file-dialog-body" hidden></article>
       <pre id="fileText"></pre>
     </dialog>
     <dialog id="newDialog">

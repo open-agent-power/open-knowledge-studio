@@ -1,12 +1,15 @@
 :root {
   --bg: #f8f9fb;
-  --ink: #45536b;
-  --muted: #99a5b8;
+  --ink: #253248;
+  --muted: #6c7a91;
   --line: #e5eaf1;
-  --accent: #6b80bf;
+  --accent: #5870b5;
   --white: #fff;
   font:
-    13px -apple-system,
+    14px "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
@@ -240,13 +243,67 @@ dialog header button {
 }
 dialog pre {
   font:
-    11px/1.9 ui-monospace,
+    12.5px/1.75 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
     monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 70vh;
   overflow: auto;
-  color: #8191aa;
+  color: #334155;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 14px 16px;
+  margin: 10px 0 0;
+}
+.file-dialog {
+  width: min(860px, 94vw);
+  max-width: 94vw;
+  padding: 20px 24px;
+}
+.file-dialog-header {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+}
+.file-dialog-heading {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+#fileTitle {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+.file-dialog-path {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.file-dialog-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.file-dialog-actions .soft {
+  font-size: 11px;
+  padding: 5px 10px;
+  color: var(--ink);
+}
+.file-dialog-body {
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: 4px;
+  font-size: 14.5px;
+  line-height: 1.85;
+  color: #243044;
 }
 dialog label {
   display: block;
@@ -559,11 +616,13 @@ dialog form > button {
 .dated-record-card {
   display: block;
   width: 100%;
+  min-width: 0;
   text-align: left;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: white;
+  overflow: hidden;
 }
 .dated-record-card:hover {
   border-color: var(--accent);
@@ -574,6 +633,13 @@ dialog form > button {
   align-items: center;
   gap: 8px;
   font-size: 12px;
+  min-width: 0;
+}
+.dated-record-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dated-badge {
   font: 10px ui-monospace, monospace;
@@ -620,6 +686,73 @@ dialog form > button {
   .date-picker-layout {
     grid-template-columns: 1fr;
   }
+}
+.records-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.records-filter-pill {
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 14px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.records-filter-pill.active,
+.records-filter-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: #eef2fb;
+  font-weight: 500;
+}
+.month-group {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fcfdff;
+  padding: 6px 10px;
+  min-width: 0;
+}
+.month-group summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  padding: 4px 2px;
+  user-select: none;
+}
+.month-group-items {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  min-width: 0;
+}
+.status-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: #eef2fb;
+  color: #46629f;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.status-pill.done {
+  background: #e8f5ee;
+  color: #2d7052;
+}
+.status-pill.archived {
+  background: #f1f4f8;
+  color: var(--muted);
+}
+.date-picker-footer-tip {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
 }
 #instance:hover {
   color: var(--ink);

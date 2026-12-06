@@ -232,15 +232,25 @@ def test_studio_scopes_include_body_preview_for_calendar_and_cross_day_history(t
         "---\ntype: goal\nstatus: active\n---\n\n# PR Release Prep\n\n- [ ] Verify wheel and sdist assets cleanly.\n",
         encoding="utf-8",
     )
+    (kb / "profiles/goals/2026/10/12").mkdir(parents=True)
+    (kb / "profiles/goals/2026/10/12/old-done.md").write_text(
+        "---\ntype: goal\nstatus: completed\n---\n\n# Completed Milestone\n\nShipped earlier release.\n",
+        encoding="utf-8",
+    )
 
     discuss_scopes = studio.scopes(kb, "discuss")
     d_files = [f for s in discuss_scopes["scopes"] for f in s["files"]]
     assert len(d_files) == 1
     assert d_files[0]["date"] == "2026-12-03"
     assert "Keep FTS5 as default" in d_files[0]["preview"]
+    assert discuss_scopes["total_count"] == 1
+    assert discuss_scopes["truncated"] is False
 
     goal_scopes = studio.scopes(kb, "goal")
     g_files = [f for s in goal_scopes["scopes"] for f in s["files"]]
-    assert len(g_files) == 1
+    assert len(g_files) == 2
     assert g_files[0]["date"] == "2026-12-05"
+    assert g_files[0]["status"] == "active"
+    assert g_files[1]["date"] == "2026-10-12"
+    assert g_files[1]["status"] == "completed"
     assert "Verify wheel and sdist assets cleanly." in g_files[0]["preview"]

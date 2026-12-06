@@ -1,16 +1,20 @@
-// Interactive month calendar + searchable cross-day history browser for 讨论 & 目标.
+// Interactive month calendar + scalable cross-day history browser for 讨论 & 目标.
 export function createDatePicker({ dom, state, actions, api }) {
   const { $, el, button } = dom;
   const dialog = $("datePickerDialog");
   const trigger = $("openDatePicker");
   const scopeInput = $("scope");
 
+  const PAGE_SIZE = 20;
   let viewYear = 0;
   let viewMonth = 0; // 1..12
   let queryText = "";
+  let activeFilter = "";
+  let visibleLimit = PAGE_SIZE;
   let openSeq = 0;
   let overviewSeq = 0;
   let cachedItems = [];
+  let cachedMeta = { total_count: 0, truncated: false };
 
   function currentKind() {
     return state.tab === "discuss" ? "discuss" : "goal";
@@ -32,6 +36,16 @@ export function createDatePicker({ dom, state, actions, api }) {
     return [now.getFullYear(), now.getMonth() + 1];
   }
 
+  function cutoffIso(days) {
+    const n = new Date();
+    n.setDate(n.getDate() - days);
+    return [
+      n.getFullYear(),
+      String(n.getMonth() + 1).padStart(2, "0"),
+      String(n.getDate()).padStart(2, "0"),
+    ].join("-");
+  }
+
   function normalizeScopes(payload) {
     const seen = new Set();
     const items = [];
@@ -44,6 +58,7 @@ export function createDatePicker({ dom, state, actions, api }) {
           title: file.title || file.path.split("/").pop()?.replace(/\.md$/i, "") || "未命名",
           date: file.date || null,
           preview: file.preview || "",
+          status: String(file.status || "active").toLowerCase(),
         });
       }
     }
@@ -66,8 +81,58 @@ export function createDatePicker({ dom, state, actions, api }) {
     return map;
   }
 
+  function isCompletedStatus(status) {
+    return ["completed", "done", "archived", "rejected", "superseded", "closed"].includes(
+      String(status || "").toLowerCase(),
+    );
+  }
+
+  function defaultFilterFor(kind, items) {
+    if (kind === "goal") {
+      return items.some((it) => !isCompletedStatus(it.status)) ? "active" : "all";
+    }
+    const minDate = cutoffIso(30);
+    return items.some((it) => it.date && it.date >= minDate) ? "recent30" : "all";
+  }
+
+  function filterOptionsFor(kind) {
+    return kind === "goal"
+      ? [
+          ["active", "进行中"],
+          ["completed", "已完成 / 归档"],
+          ["all", "全部"],
+        ]
+      : [
+          ["recent30", "近 30 天"],
+          ["month", "当月"],
+          ["all", "全部"],
+        ];
+  }
+
+  function applyFilter(kind, items, filterKey) {
+    if (filterKey === "all") return items;
+    if (kind === "goal") {
+      return filterKey === "completed"
+        ? items.filter((it) => isCompletedStatus(it.status))
+        : items.filter((it) => !isCompletedStatus(it.status));
+    }
+    if (filterKey === "month") {
+      const prefix = `${viewYear}-${String(viewMonth).padStart(2, "0")}`;
+      return items.filter((it) => (it.date || "").startsWith(prefix));
+    }
+    if (filterKey === "recent30") {
+      const minDate = cutoffIso(30);
+      return items.filter((it) => !it.date || it.date >= minDate);
+    }
+    return items;
+  }
+
   async function fetchItems(kind) {
     const data = await api.request("/api/studio/scopes?" + new URLSearchParams({ kind }));
+    cachedMeta = {
+      total_count: data?.total_count ?? 0,
+      truncated: Boolean(data?.truncated),
+    };
     return normalizeScopes(data);
   }
 
@@ -84,29 +149,49 @@ export function createDatePicker({ dom, state, actions, api }) {
     }
   }
 
-  function buildRecordCard(item, onPick) {
+  function buildRecordCard(kind, item, onPick) {
     const card = button("", () => void onPick(item), "dated-record-card");
     const head = el("div", "dated-record-head");
     head.append(
       el("span", item.date ? "dated-badge" : "dated-badge evergreen", item.date || "长期"),
       el("strong", null, item.title),
     );
+    if (kind === "goal") {
+      const done = isCompletedStatus(item.status);
+      const pillText = item.status === "archived" ? "已归档" : done ? "已完成" : "进行中";
+      const pillCls = item.status === "archived" ? "status-pill archived" : done ? "status-pill done" : "status-pill";
+      head.append(el("span", pillCls, pillText));
+    }
     card.append(head);
     if (item.preview) card.append(el("p", "dated-record-preview", item.preview));
     return card;
   }
 
+  function groupByMonth(items) {
+    const groups = new Map();
+    for (const item of items) {
+      const key = item.date ? item.date.slice(0, 7) : "长期 / 未按日归档";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    return [...groups.entries()];
+  }
+
   function renderDialogBody(kind, items) {
     if (!dialog) return;
+    if (!activeFilter) activeFilter = defaultFilterFor(kind, items);
     const byDate = groupByDate(items);
     const kindLabel = kind === "discuss" ? "讨论" : "目标";
     const today = todayIso();
 
     const header = el("header", "date-picker-header");
     const titleWrap = el("div", "date-picker-title");
+    const countText = cachedMeta.truncated
+      ? `最近 ${items.length} / ${cachedMeta.total_count} 条 · ${byDate.size} 个日期`
+      : `共 ${items.length} 条 · ${byDate.size} 个日期`;
     titleWrap.append(
       el("span", null, `${kindLabel}日历与历史记录`),
-      el("small", "tiny", `共 ${items.length} 条 · ${byDate.size} 个日期`),
+      el("small", "tiny", countText),
     );
     const closeBtn = button("×", () => close());
     closeBtn.setAttribute("aria-label", "关闭日历");
@@ -162,7 +247,7 @@ export function createDatePicker({ dom, state, actions, api }) {
     }
 
     const grid = el("div", "calendar-grid");
-    const firstWeekday = (new Date(Date.UTC(viewYear, viewMonth - 1, 1)).getUTCDay() + 6) % 7; // Mon=0..Sun=6
+    const firstWeekday = (new Date(Date.UTC(viewYear, viewMonth - 1, 1)).getUTCDay() + 6) % 7;
     const daysInMonth = new Date(Date.UTC(viewYear, viewMonth, 0)).getUTCDate();
     for (let i = 0; i < firstWeekday; i++) {
       grid.append(el("span", "calendar-pad", ""));
@@ -195,19 +280,36 @@ export function createDatePicker({ dom, state, actions, api }) {
     );
     calPane.append(calNav, weekdays, grid, legend);
 
-    // Right: searchable cross-day list
+    // Right: anti-bloat filter bar + searchable collapsible month list + pagination
     const listPane = el("section", "dated-records-pane");
+    const filterBar = el("div", "records-filter-bar");
+    for (const [key, label] of filterOptionsFor(kind)) {
+      const pill = button(
+        label,
+        () => {
+          activeFilter = key;
+          visibleLimit = PAGE_SIZE;
+          renderDialogBody(kind, cachedItems);
+        },
+        activeFilter === key ? "records-filter-pill active" : "records-filter-pill",
+      );
+      pill.setAttribute("aria-pressed", activeFilter === key ? "true" : "false");
+      filterBar.append(pill);
+    }
+
     const filterInput = el("input");
     filterInput.type = "search";
     filterInput.value = queryText;
-    filterInput.placeholder = `按标题、正文或日期筛选全部${kindLabel}…`;
+    filterInput.placeholder = `按标题、正文或日期筛选${kindLabel}…`;
     filterInput.setAttribute("aria-label", `筛选全部${kindLabel}`);
     const listWrap = el("div", "dated-records-list");
 
     const paintList = () => {
       listWrap.replaceChildren();
       const q = queryText.trim().toLocaleLowerCase();
-      const matched = items.filter((item) => {
+      // When typing a keyword, search across all items so older matches are never hidden by the time filter.
+      const baseItems = q ? items : applyFilter(kind, items, activeFilter);
+      const matched = baseItems.filter((item) => {
         if (!q) return true;
         return [item.date || "长期", item.title, item.preview, item.path].some((v) =>
           String(v || "").toLocaleLowerCase().includes(q),
@@ -215,23 +317,50 @@ export function createDatePicker({ dom, state, actions, api }) {
       });
       if (!matched.length) {
         listWrap.append(
-          el("div", "empty", items.length ? `没有匹配“${queryText.trim()}”的历史记录` : `暂无任何${kindLabel}记录`),
+          el("div", "empty", items.length ? `当前筛选下暂无${kindLabel}记录（可点「全部」查看历史）` : `暂无任何${kindLabel}记录`),
         );
         return;
       }
-      for (const item of matched) {
-        listWrap.append(buildRecordCard(item, pickDated));
+      const slice = matched.slice(0, visibleLimit);
+      const monthGroups = groupByMonth(slice);
+      monthGroups.forEach(([monthKey, groupItems], idx) => {
+        const group = el("details", "month-group");
+        group.open = Boolean(q) || idx < 2;
+        group.append(el("summary", null, `${monthKey} · ${groupItems.length} 条`));
+        const inner = el("div", "month-group-items");
+        for (const item of groupItems) {
+          inner.append(buildRecordCard(kind, item, pickDated));
+        }
+        group.append(inner);
+        listWrap.append(group);
+      });
+      if (matched.length > visibleLimit) {
+        listWrap.append(
+          button(
+            `加载更多（还有 ${matched.length - visibleLimit} 条）`,
+            () => {
+              visibleLimit += PAGE_SIZE;
+              paintList();
+            },
+            "soft",
+          ),
+        );
       }
     };
     filterInput.oninput = () => {
       queryText = filterInput.value;
+      visibleLimit = PAGE_SIZE;
       paintList();
     };
     paintList();
-    listPane.append(filterInput, listWrap);
+    listPane.append(filterBar, filterInput, listWrap);
 
     layout.append(calPane, listPane);
-    dialog.replaceChildren(header, layout);
+    const tipText =
+      kind === "discuss"
+        ? "防膨胀提示：高价值讨论建议经 /archive 提炼至 drafts/ 审核入 Wiki（支持衰减分层）；旧讨论默认按月折叠且仅展示近期活跃范围。"
+        : "防膨胀提示：已完成目标将 frontmatter 的 status 改为 completed 或 archived，即自动从「进行中」列表收起，避免日常视图堆积。";
+    dialog.replaceChildren(header, layout, el("div", "date-picker-footer-tip", tipText));
   }
 
   async function open() {
@@ -242,6 +371,8 @@ export function createDatePicker({ dom, state, actions, api }) {
     viewYear = y;
     viewMonth = m;
     queryText = "";
+    activeFilter = "";
+    visibleLimit = PAGE_SIZE;
     renderDialogBody(kind, cachedItems);
     if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
     else dialog.open = true;
@@ -250,7 +381,7 @@ export function createDatePicker({ dom, state, actions, api }) {
       const items = await fetchItems(kind);
       if (seq !== openSeq || !dialog.open) return;
       cachedItems = items;
-      // If current month has zero entries but another month does, keep selected month visible cleanly; user has "最近记录" jump button.
+      activeFilter = defaultFilterFor(kind, items);
       renderDialogBody(kind, items);
     } catch (error) {
       if (seq === openSeq) actions.status?.(error.message);
@@ -272,7 +403,7 @@ export function createDatePicker({ dom, state, actions, api }) {
     const kindLabel = kind === "discuss" ? "讨论" : "目标";
     const bar = el("div", "empty-day-history-head");
     bar.append(
-      el("strong", null, `全部历史${kindLabel}（跨日期速览）`),
+      el("strong", null, kind === "goal" ? "进行中的历史目标（跨日期速览）" : "近期历史讨论（跨日期速览）"),
       button("打开日历与完整列表", () => void open(), "soft"),
     );
     const list = el("div", "empty-day-history-list", "正在加载历史记录…");
@@ -283,17 +414,20 @@ export function createDatePicker({ dom, state, actions, api }) {
       const items = await fetchItems(kind);
       if (seq !== overviewSeq || state.tab !== targetTab || section.parentNode !== container) return;
       cachedItems = items;
+      const defaultKey = defaultFilterFor(kind, items);
+      const preferred = applyFilter(kind, items, defaultKey);
+      const display = preferred.length ? preferred : items;
       list.replaceChildren();
-      if (!items.length) {
+      if (!display.length) {
         list.append(el("p", "tiny", `知识库中还没有任何历史${kindLabel}记录；点击右上角“新增${kindLabel}”创建第一条。`));
         return;
       }
-      for (const item of items.slice(0, 8)) {
-        list.append(buildRecordCard(item, pickDated));
+      for (const item of display.slice(0, 6)) {
+        list.append(buildRecordCard(kind, item, pickDated));
       }
-      if (items.length > 8) {
+      if (items.length > Math.min(6, display.length)) {
         list.append(
-          button(`查看全部 ${items.length} 条${kindLabel}…`, () => void open(), "soft"),
+          button(`打开全部 ${items.length} 条${kindLabel}（按月折叠）…`, () => void open(), "soft"),
         );
       }
     } catch (error) {
@@ -323,7 +457,6 @@ export function createDatePicker({ dom, state, actions, api }) {
     open,
     close,
     renderEmptyDayOverview,
-    // Exposed for unit testing date helpers cleanly
-    _helpers: { normalizeScopes, groupByDate },
+    _helpers: { normalizeScopes, groupByDate, applyFilter, isCompletedStatus },
   };
 }

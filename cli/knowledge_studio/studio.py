@@ -151,20 +151,29 @@ def scopes(root, kind="goal"):
     result, warnings = [], []
     if kind not in {"goal", "discuss"}:
         raise ValueError("Choose goal or discuss")
+    total_found = 0
+    truncated = False
     for bucket in (DISCUSS_ROOTS if kind == "discuss" else GOAL_ROOTS):
         base = root / bucket
         if not base.is_dir():
             continue
-        paths = list(islice(base.rglob('*.md'), MAX_SCAN + 1))
-        if len(paths) > MAX_SCAN:
-            warnings.append(f'{bucket}: listing limited to {MAX_SCAN} files')
+        all_paths = sorted(
+            base.rglob('*.md'),
+            key=lambda p: p.relative_to(root).as_posix(),
+            reverse=True,
+        )
+        total_found += len(all_paths)
+        if len(all_paths) > MAX_SCAN:
+            truncated = True
+            warnings.append(f'{bucket}: listing limited to latest {MAX_SCAN} of {len(all_paths)} files')
         grouped = {}
-        for path in sorted(paths[:MAX_SCAN]):
+        for path in all_paths[:MAX_SCAN]:
             relative = path.relative_to(root).as_posix()
             try:
                 _path(root, relative, goal=kind != "discuss")
-                read, _, body, _ = _read_document(root, relative)
-                read = {**read, 'preview': _scope_preview(body)}
+                read, meta, body, _ = _read_document(root, relative)
+                doc_status = str(meta.get('status') or 'active').strip().lower() or 'active'
+                read = {**read, 'preview': _scope_preview(body), 'status': doc_status}
             except (OSError, ValueError, UnicodeError, yaml.YAMLError):
                 warnings.append(relative + ': unavailable')
                 continue
@@ -173,8 +182,9 @@ def scopes(root, kind="goal"):
         for scope, items in grouped.items():
             first = next((p for p in items if Path(p['path']).stem.lower() in {'index', 'readme'}), items[0])
             result.append({'path': scope, 'title': first['title'], 'entry': first['path'],
-                           'files': [{'path': p['path'], 'title': p['title'], 'date': document_date(p['path']), 'preview': p.get('preview', '')} for p in items]})
-    return {'scopes': result, 'warnings': warnings}
+                           'files': [{'path': p['path'], 'title': p['title'], 'date': document_date(p['path']),
+                                      'preview': p.get('preview', ''), 'status': p.get('status', 'active')} for p in items]})
+    return {'scopes': result, 'warnings': warnings, 'total_count': total_found, 'truncated': truncated}
 
 
 def document_path(root, path):

@@ -481,6 +481,55 @@ test("Date picker renders month calendar with active-day dots, filters history, 
   // Empty day overview renders cross-day cards
   const container = dom.$("content");
   await picker.renderEmptyDayOverview(container, "discuss");
-  assert.match(container.textContent, /全部历史讨论/);
+  assert.match(container.textContent, /近期历史讨论/);
   assert.match(container.textContent, /FTS5 Tradeoff/);
+});
+
+test("Date picker anti-bloat filters split active vs completed goals, fold months, and paginate >20 items", async () => {
+  const dom = makeDom();
+  const dialog = dom.$("datePickerDialog");
+  dialog.open = false;
+  dialog.showModal = function () { this.open = true; };
+  dialog.close = function () { this.open = false; };
+  const state = { tab: "goals", date: "2026-12-06" };
+  const files = Array.from({ length: 22 }, (_, i) => {
+    const day = String((i % 20) + 1).padStart(2, "0");
+    const month = i < 15 ? "12" : "09";
+    return {
+      path: `profiles/goals/2026/${month}/${day}/g-${i}.md`,
+      title: `Goal ${i}`,
+      date: `2026-${month}-${day}`,
+      preview: `Task ${i}`,
+      status: i === 21 ? "completed" : "active",
+    };
+  });
+  const api = {
+    async request() {
+      return { total_count: 22, truncated: false, scopes: [{ path: "profiles/goals", files }] };
+    },
+  };
+  const code = source("studio/date-picker.js").replace("export function createDatePicker", "function createDatePicker");
+  const sandbox = { URLSearchParams, Date, Map, Set, Array, Object, String, Number };
+  vm.runInNewContext(code + "\nthis.createDatePicker = createDatePicker;", sandbox);
+  const picker = sandbox.createDatePicker({
+    dom, state, api,
+    actions: { status() {}, changeDate: async () => {}, selectDatedRecord: async () => {}, inspect: async () => {} },
+  });
+
+  await picker.open();
+  await settle();
+  // Active filter defaults to showing active goals only (21 active), paginated at 20 with "加载更多"
+  assert.equal(dialog.querySelectorAll("button.dated-record-card").length, 20);
+  const loadMoreBtn = dialog.querySelectorAll("button").find((b) => b.textContent.includes("加载更多"));
+  assert.ok(loadMoreBtn);
+  loadMoreBtn.onclick();
+  assert.equal(dialog.querySelectorAll("button.dated-record-card").length, 21);
+
+  // Switch filter pill to 已完成 / 归档 -> only Goal 21 remains
+  const donePill = dialog.querySelectorAll("button.records-filter-pill").find((b) => b.textContent.includes("已完成"));
+  assert.ok(donePill);
+  donePill.onclick();
+  const cards = dialog.querySelectorAll("button.dated-record-card");
+  assert.equal(cards.length, 1);
+  assert.match(cards[0].textContent, /Goal 21/);
 });

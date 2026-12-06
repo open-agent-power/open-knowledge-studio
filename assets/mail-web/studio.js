@@ -340,11 +340,41 @@ import { createDatePicker } from "./studio/date-picker.js";
   }
   async function inspect(path) {
     try {
-      const item =
-        state.view?.files[path] ||
-        (await request("/api/studio/file?" + new URLSearchParams({ path })));
-      $("fileTitle").textContent = path;
-      $("fileText").textContent = item.text;
+      let item = state.view?.files?.[path];
+      if (!item || typeof item.body_html !== "string") {
+        item = await request("/api/studio/file?" + new URLSearchParams({ path }));
+      }
+      const title = item.title || path;
+      $("fileTitle").textContent = title;
+      if ($("filePath")) $("filePath").textContent = item.path || path;
+      $("fileText").textContent = item.text || "";
+      const bodyEl = $("fileBody");
+      const toggleBtn = $("toggleFileMode");
+      if (bodyEl && typeof item.body_html === "string") {
+        bodyEl.innerHTML = item.body_html;
+        const first = bodyEl.firstElementChild;
+        if (first && /^H[1-6]$/.test(first.tagName) && first.textContent.trim() === title.trim()) {
+          first.remove();
+        }
+        let rawMode = false;
+        const syncMode = () => {
+          bodyEl.hidden = rawMode;
+          $("fileText").hidden = !rawMode;
+          if (toggleBtn) toggleBtn.textContent = rawMode ? "阅读" : "源码";
+        };
+        if (toggleBtn) {
+          toggleBtn.hidden = false;
+          toggleBtn.onclick = () => {
+            rawMode = !rawMode;
+            syncMode();
+          };
+        }
+        syncMode();
+      } else {
+        if (bodyEl) bodyEl.hidden = true;
+        if (toggleBtn) toggleBtn.hidden = true;
+        $("fileText").hidden = false;
+      }
       $("fileDialog").showModal();
     } catch (e) {
       status(e.message);
