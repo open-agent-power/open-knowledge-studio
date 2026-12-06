@@ -7,6 +7,7 @@ import { createDiscussionView } from "./studio/discussion.js";
 import { createGoalsView } from "./studio/goals.js";
 import { createLearningView } from "./studio/learning.js";
 import { createSettingsView } from "./studio/settings.js";
+import { createQuickSearch } from "./studio/quick-search.js";
 /* The Studio owns navigation and file selection. Existing feature pages own
    knowledge reading, review, execution records, versions and telemetry. */
 (() => {
@@ -42,10 +43,14 @@ import { createSettingsView } from "./studio/settings.js";
     scopeFile,
     inspect,
     navigate,
+    openKnowledgeNode,
     updateRoute,
     setDiscussionMode,
   };
   const librariesView = createLibrariesView({ dom, actions, api });
+  const quickSearchView = typeof createQuickSearch === "function"
+    ? createQuickSearch({ dom, state, actions, api })
+    : null;
   $("instance").onclick = () => librariesView.open();
   const settingsView = createSettingsView({
     dom,
@@ -238,6 +243,21 @@ import { createSettingsView } from "./studio/settings.js";
     await selectDate();
     if (tab !== "learning") await loadView(true);
     else render();
+  }
+  async function openKnowledgeNode(targetPath) {
+    if (!canLeave()) return;
+    if (state.tab === "learning" && state.learn === "graph" && typeof learningView.openNode === "function") {
+      state.pendingNodePath = null;
+      await learningView.openNode(targetPath);
+      return;
+    }
+    state.pendingNodePath = targetPath;
+    state.tab = "learning";
+    state.learn = "graph";
+    state.scope = "";
+    state.selected = "";
+    await selectDate();
+    render();
   }
   async function setDiscussionMode(mode) {
     if (!canLeave() || state.discuss === mode) return;

@@ -42,7 +42,7 @@ FILES['/workspace-shell.css'] = ('workspace-shell.css', 'text/css')
 FILES['/knowledge-heatmap.js'] = ('knowledge-heatmap.js', 'text/javascript')
 for _asset in ('studio.html', 'studio.js', 'studio-model.js', 'studio.css'):
     FILES['/' + _asset] = (_asset, 'text/html' if _asset.endswith('.html') else 'text/css' if _asset.endswith('.css') else 'text/javascript')
-for _module in ('api', 'dom', 'state', 'discussion', 'graph', 'goals', 'learning', 'settings', 'formulas', 'knowledge', 'knowledge-model', 'workflow', 'evaluation', 'evaluation-charts', 'files', 'evaluation-review', 'call-trace', 'timeline', 'mindmap', 'onboarding', 'libraries'):
+for _module in ('api', 'dom', 'state', 'discussion', 'graph', 'goals', 'learning', 'settings', 'formulas', 'knowledge', 'knowledge-model', 'workflow', 'evaluation', 'evaluation-charts', 'files', 'evaluation-review', 'call-trace', 'timeline', 'mindmap', 'onboarding', 'libraries', 'quick-search'):
     FILES[f'/studio/{_module}.js'] = (f'studio/{_module}.js', 'text/javascript')
 for _style in ('graph', 'goals', 'learning', 'evaluation'):
     FILES[f'/studio/{_style}.css'] = (f'studio/{_style}.css', 'text/css')
@@ -983,9 +983,44 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(data)
                     return
                 elif route == '/api/studio/fs':
+                    from .vfs import OksUri, VfsResolver
                     from .vfs_observation import execute
-                    result = execute(self.kb_root, query.get('operation',['ls'])[0], query.get('uri',['oks://'])[0],
-                        query=query.get('query',[''])[0], offset=int(query.get('offset',['0'])[0]), limit=int(query.get('limit',['20000'])[0]))
+                    op = query.get('operation', ['ls'])[0]
+                    target_uri = query.get('uri', ['oks://'])[0]
+                    offset_val = int(query.get('offset', ['0'])[0])
+                    limit_val = int(query.get('limit', ['20000'])[0])
+                    result = execute(
+                        self.kb_root,
+                        op,
+                        target_uri,
+                        query=query.get('query', [''])[0],
+                        offset=offset_val,
+                        limit=limit_val,
+                    )
+                    if (
+                        op == 'read'
+                        and query.get('render', [''])[0] == 'html'
+                        and isinstance(result.get('result', {}).get('content'), str)
+                    ):
+                        content_slice = result['result']['content']
+                        parsed_uri = OksUri.parse(target_uri)
+                        rendered_html = None
+                        if parsed_uri.scope == 'team':
+                            if target_uri.lower().endswith('.md'):
+                                meta, body, _ = studio._markdown(content_slice) if offset_val == 0 else ({}, content_slice, 0)
+                                rendered_html = md_to_html(body)
+                        else:
+                            resolved_node = VfsResolver(self.kb_root).resolve(target_uri)
+                            if resolved_node.path is not None and resolved_node.path.suffix.lower() == '.md':
+                                meta, body, _ = studio._markdown(content_slice) if offset_val == 0 else ({}, content_slice, 0)
+                                rel = resolved_node.path.resolve().relative_to(self.kb_root.resolve()).as_posix()
+                                parts = rel.split('/')
+                                if parts[0] in studio.READ_ROOTS and not any(part.startswith('.') for part in parts):
+                                    rendered_html = mail_media.render_body(self.kb_root, rel, meta, body, md_to_html)
+                                else:
+                                    rendered_html = md_to_html(body)
+                        if rendered_html is not None:
+                            result = {**result, 'rendered_html': rendered_html}
                 elif route == '/api/studio/fs-history':
                     from .vfs_observation import history
                     result = history(self.kb_root)

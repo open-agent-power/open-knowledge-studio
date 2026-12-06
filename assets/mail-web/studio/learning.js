@@ -40,6 +40,7 @@ export function createLearningView({ dom, state, actions, api, settingsView }) {
   }
   return {
     render,
+    openNode: (targetPath) => graph.openByPath?.(targetPath),
     destroy: () => {
       graph.destroy();
       evaluation.destroy();

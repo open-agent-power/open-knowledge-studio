@@ -490,6 +490,7 @@ def usage(root):
 PARAMS = {
     'search_backend': ((None, 'search_backend'), str),
     'recall_topn': (('recall', 'topn'), int), 'recall_floor': (('recall', 'floor'), float),
+    'recall_min_score': (('recall', 'min_score'), float),
     'recall_minlen': (('recall', 'minlen'), int), 'recall_cooldown': (('recall', 'cooldown'), int),
     'embedding_fallback': ((None, 'embedding_fallback'), bool),
     'posttool_mode': (('posttool', 'mode'), str),
