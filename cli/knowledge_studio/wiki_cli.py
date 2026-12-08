@@ -110,12 +110,20 @@ def wiki_create(
     page_type: str = typer.Option("concept", "--type", help="concept/strategy/anti-pattern"),
     area: str = typer.Option(..., "--area", help="Canonical domain ID; see oks wiki domains"),
     importance: float = typer.Option(0.5, "--importance", help="0.0-1.0"),
+    tags: Optional[list[str]] = typer.Option(None, "--tag", "-t", help="Tag(s) for the page (repeatable or comma-separated)"),
     content: str = typer.Option("", "--content", help="Page body (or pipe via stdin)"),
 ):
     """Create a new wiki page."""
     import sys
     if not content and not sys.stdin.isatty():
         content = sys.stdin.read()
+
+    parsed_tags: list[str] = []
+    for raw_tag in tags or []:
+        for piece in raw_tag.split(","):
+            cleaned = piece.strip()
+            if cleaned and cleaned not in parsed_tags:
+                parsed_tags.append(cleaned)
 
     from knowledge_studio.knowledge_policy import validate_classification
     try:
@@ -126,6 +134,7 @@ def wiki_create(
             wiki_type=wiki_type,
             area=area,
             importance=importance,
+            tags=parsed_tags or None,
             enforce_classification=True,
         )
     except ValueError as e:

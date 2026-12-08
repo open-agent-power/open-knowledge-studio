@@ -919,8 +919,8 @@ def list_drafts() -> list[dict]:
         drafts.append({
             "slug": meta["slug"],
             "title": meta.get("title", meta["slug"]),
-            "draft_type": meta.get("draft_type") or "待确认",
-            "draft_area": meta.get("draft_area") or "待确认",
+            "draft_type": meta.get("draft_type") or meta.get("type") or "待确认",
+            "draft_area": meta.get("draft_area") or meta.get("area") or "待确认",
             "source_pages": meta.get("source_pages", []),
             "drafted_at": meta.get("drafted_at", ""),
             "status": meta.get("status", "draft"),
