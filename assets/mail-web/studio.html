@@ -80,12 +80,19 @@
           <code id="filePath" class="file-dialog-path"></code>
         </div>
         <div class="file-dialog-actions">
+          <button id="editFileMode" type="button" class="soft" hidden>编辑</button>
           <button id="toggleFileMode" type="button" class="soft" hidden>源码</button>
           <button id="closeFile" type="button" aria-label="关闭文件">×</button>
         </div>
       </header>
       <article id="fileBody" class="knowledge-body markdown-body file-dialog-body" hidden></article>
       <pre id="fileText"></pre>
+      <textarea id="fileEditor" class="file-dialog-editor" rows="14" aria-label="编辑讨论 Markdown" hidden></textarea>
+      <p id="fileEditError" role="alert" hidden></p>
+      <footer id="fileEditFooter" class="new-document-actions" hidden>
+        <button id="cancelFileEdit" type="button" class="soft">取消</button>
+        <button id="saveFileEdit" type="button" class="soft">保存</button>
+      </footer>
     </dialog>
     <dialog id="newDialog">
       <form id="newForm">

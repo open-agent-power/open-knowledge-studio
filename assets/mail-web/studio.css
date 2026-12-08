@@ -398,8 +398,23 @@ dialog form > button {
   padding: 16px 18px;
 }
 .quick-search-header {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   font-weight: 500;
+}
+.quick-search-scopes {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.file-dialog-editor {
+  margin-top: 8px;
+  min-height: 280px;
+  font: 13px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+#fileEditError {
+  color: #ad4e59;
+  font-size: 12px;
+  margin: 8px 0 0;
 }
 .quick-search-form {
   display: flex;

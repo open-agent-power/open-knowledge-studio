@@ -40,11 +40,13 @@ export function createKnowledgeView({ dom, state, actions, api }) {
     reviewReader = null,
     reviewDialog = null,
     lastQuery = null,
+    navHistory = [],
     wideDetail = false;
   function destroy() {
     reviewReader?.close();
     reviewDialog?.remove();
     reviewReader = reviewDialog = null;
+    navHistory = [];
     ticket++;
     readSequence++;
     dispose();
@@ -77,6 +79,7 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       depth = 1;
       selected = null;
       lastQuery = null;
+      navHistory = [];
       wideDetail = false;
       shell.classList.remove("wide-detail");
       querySequence++; query = ''; queryMode = false; hits = []; search.value = ''; info.textContent = '';
@@ -184,10 +187,27 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         );
       }
     }
-    async function select(node) {
+    function findAncestors(items, targetId, chain = []) {
+      for (const item of items) {
+        if (item.id === targetId) return chain;
+        if (item.children) {
+          const found = findAncestors(item.children, targetId, [...chain, item]);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+    async function select(node, options = {}) {
       if (current !== ticket) return;
+      const { fromHistory = false, keepExpanded = false } = options;
       const sequence = ++readSequence;
       let article = null;
+      if (!fromHistory && selected && selected !== node.id) {
+        if (navHistory[navHistory.length - 1] !== selected) {
+          navHistory.push(selected);
+          if (navHistory.length > 50) navHistory.shift();
+        }
+      }
       if (queryMode && !hits.some((h) => h.nodeId === node.id)) {
         queryMode = false;
         query = "";
@@ -203,10 +223,12 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       aside.hidden = false;
       shell.classList.add("with-detail");
       aside.replaceChildren();
+      aside.scrollTop = 0;
       const heading = el("header"),
         close = button("×", () => {
           readSequence++;
           selected = null;
+          navHistory = [];
           wideDetail = false;
           shell.classList.remove("wide-detail");
           aside.hidden = true;
@@ -227,17 +249,60 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       headerActions.append(close);
       heading.append(el("h2", null, node.title), headerActions);
       aside.append(heading);
-      if (lastQuery) {
+      const ancestors = findAncestors(roots, node.id) || [];
+      const parentNode = ancestors.length ? ancestors[ancestors.length - 1] : null;
+      while (navHistory.length && !findNode(roots, navHistory[navHistory.length - 1])) {
+        navHistory.pop();
+      }
+      const prevNode = navHistory.length ? findNode(roots, navHistory[navHistory.length - 1]) : null;
+      if (prevNode || parentNode || lastQuery) {
         const backBar = el("div", "reader-nav-bar");
-        backBar.append(
-          button(`← 返回搜索结果 (${lastQuery.hits.length})`, () => renderQueryPanel(), "soft"),
-        );
+        if (prevNode) {
+          const backBtn = button("← 返回", () => {
+            const prevId = navHistory.pop();
+            const target = prevId ? findNode(roots, prevId) : null;
+            if (target) void select(target, { fromHistory: true, keepExpanded: true });
+          }, "soft");
+          backBtn.title = `返回：${prevNode.title}`;
+          backBtn.setAttribute("aria-label", `返回 ${prevNode.title}`);
+          backBar.append(backBtn);
+        }
+        if (parentNode && (!prevNode || prevNode.id !== parentNode.id)) {
+          const upBtn = button(prevNode ? "↑ 上一级" : "← 返回上一级", () => {
+            void select(parentNode, { keepExpanded: true });
+          }, "soft");
+          upBtn.title = `上一级：${parentNode.title}`;
+          upBtn.setAttribute("aria-label", `返回上一级 ${parentNode.title}`);
+          backBar.append(upBtn);
+        }
+        if (lastQuery) {
+          backBar.append(
+            button(`← 返回搜索结果 (${lastQuery.hits.length})`, () => renderQueryPanel(), "soft"),
+          );
+        }
         aside.append(backBar);
       }
+      if (ancestors.length) {
+        const crumb = el("nav", "reader-breadcrumb");
+        crumb.setAttribute("aria-label", "层级路径");
+        ancestors.forEach((ancestor, idx) => {
+          if (idx > 0) crumb.append(el("span", "reader-crumb-sep", "›"));
+          const crumbBtn = button(ancestor.title, () => {
+            void select(ancestor, { keepExpanded: true });
+          }, "reader-crumb");
+          crumbBtn.title = `跳转到：${ancestor.title}`;
+          crumb.append(crumbBtn);
+        });
+        aside.append(crumb);
+      }
       if (node.children) {
-        expanded.has(node.id)
-          ? expanded.delete(node.id)
-          : expanded.add(node.id);
+        if (keepExpanded) {
+          expanded.add(node.id);
+        } else {
+          expanded.has(node.id)
+            ? expanded.delete(node.id)
+            : expanded.add(node.id);
+        }
         aside.append(
           el(
             "span",
@@ -289,7 +354,7 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         aside.append(branchTools);
         for (const child of node.children)
           aside.append(
-            button(child.title, () => select(child), "knowledge-child"),
+            button(child.title, () => select(child, { keepExpanded: true }), "knowledge-child"),
           );
       } else {
         aside.append(
@@ -533,6 +598,7 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       aside.hidden = false;
       shell.classList.add("with-detail");
       aside.replaceChildren();
+      aside.scrollTop = 0;
       const header = el("header");
       const close = button("×", () => {
         aside.hidden = true;
