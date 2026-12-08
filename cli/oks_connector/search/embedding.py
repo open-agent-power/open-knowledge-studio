@@ -14,10 +14,11 @@ optional 依赖：sentence-transformers + numpy。装 open-knowledge-studio[embe
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import hashlib
 import os
-from dataclasses import dataclass, field
 from pathlib import Path
+import tempfile
 from typing import Any
 
 # v0.5.0: 切 bge-small-zh-v1.5（BAAI 中文优化，512 维）替代 MiniLM（英文）。
@@ -97,57 +98,83 @@ class EmbeddingBackend:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
     # ---- SearchBackend protocol ----
-    def index(self, pages: list[dict[str, Any]]) -> None:
-        if not pages:
+    def index(self, pages: list[dict[str, Any]], *, complete: bool = False) -> None:
+        if not pages and not complete:
             return
-        # 增量：load existing index
         if self._db_path.exists() and self._vectors is None:
             self._load_persisted()
-        model = self._load_model()
 
+        seen_slugs: set[str] = set()
         new_texts: list[str] = []
         new_slugs: list[str] = []
+        pending_hashes: dict[str, str] = {}
         for p in pages:
             slug = p.get("slug") or p.get("id") or ""
-            if not slug:
+            if not slug or slug in seen_slugs:
                 continue
+            seen_slugs.add(slug)
             text = _page_text(p)
             ch = self._content_hash(text)
             if self._hashes.get(slug) == ch:
-                continue  # 未变，跳过
+                continue
             new_texts.append(text)
             new_slugs.append(slug)
-            self._hashes[slug] = ch
+            pending_hashes[slug] = ch
 
-        if not new_texts:
-            self._persist()
-            return
+        if new_texts:
+            import numpy as np
 
-        new_vecs = model.encode(
-            new_texts, normalize_embeddings=True, show_progress_bar=False
-        )
-        import numpy as np
-        new_vecs = np.asarray(new_vecs, dtype=np.float32)
+            model = self._load_model()
+            new_vecs = model.encode(
+                new_texts, normalize_embeddings=True, show_progress_bar=False
+            )
+            new_vecs = np.asarray(new_vecs, dtype=np.float32)
+            if new_vecs.ndim == 1:
+                new_vecs = new_vecs[None, :]
 
-        if self._vectors is None or len(self._vectors) == 0:
-            self._vectors = new_vecs
-            self._slugs = list(new_slugs)
-        else:
             existing = {s: i for i, s in enumerate(self._slugs)}
+            append_slugs: list[str] = []
+            append_vecs: list[Any] = []
             for slug, vec in zip(new_slugs, new_vecs):
-                if slug in existing:
+                if slug in existing and self._vectors is not None:
                     self._vectors[existing[slug]] = vec
                 else:
-                    self._slugs.append(slug)
-                    self._vectors = (
-                        import_numpy_vstack(self._vectors, vec)
-                    )
-        self._persist()
+                    append_slugs.append(slug)
+                    append_vecs.append(vec)
+                self._hashes[slug] = pending_hashes[slug]
+
+            if append_vecs:
+                stacked = np.stack(append_vecs, axis=0)
+                if self._vectors is None or len(self._vectors) == 0:
+                    self._vectors = stacked
+                    self._slugs = list(append_slugs)
+                else:
+                    self._vectors = np.vstack([self._vectors, stacked])
+                    self._slugs.extend(append_slugs)
+
+        pruned = False
+        if complete:
+            keep_indices = [i for i, s in enumerate(self._slugs) if s in seen_slugs]
+            if len(keep_indices) != len(self._slugs) or set(self._hashes) - seen_slugs:
+                pruned = True
+                self._slugs = [self._slugs[i] for i in keep_indices]
+                self._hashes = {s: self._hashes[s] for s in self._slugs if s in self._hashes}
+                if not keep_indices:
+                    self._vectors = None
+                elif self._vectors is not None:
+                    import numpy as np
+
+                    self._vectors = np.asarray(self._vectors[keep_indices], dtype=np.float32)
+
+        if new_texts or pruned:
+            self._persist()
 
     def search(
         self, query: str, *, limit: int = 10, scope: str | None = None, **kwargs: Any
     ) -> list[_EmbeddingHit]:
         import numpy as np
+        if self._vectors is None and self._db_path.exists():
+            self._load_persisted()
         if self._vectors is None or len(self._vectors) == 0:
             self._lazy_index_from_wiki()
         if self._vectors is None or len(self._vectors) == 0:
@@ -191,38 +218,70 @@ class EmbeddingBackend:
         import numpy as np
         if not self._db_path.exists():
             return
-        data = np.load(self._db_path, allow_pickle=True)
-        self._slugs = list(data["slugs"])
-        self._hashes = {s: h for s, h in zip(self._slugs, data["hashes"])}
-        self._vectors = data["vectors"]
+        try:
+            with np.load(self._db_path, allow_pickle=False) as data:
+                slugs = [str(s) for s in data["slugs"].tolist()]
+                hashes_raw = [str(h) for h in data["hashes"].tolist()]
+                vectors = np.asarray(data["vectors"], dtype=np.float32)
+        except (ValueError, OSError, KeyError, EOFError):
+            self._slugs = []
+            self._hashes = {}
+            self._vectors = None
+            return
+        self._slugs = slugs
+        self._hashes = {s: h for s, h in zip(slugs, hashes_raw)}
+        self._vectors = vectors
 
     def _persist(self) -> None:
-        import numpy as np
-        if self._vectors is None:
+        if self._vectors is None or len(self._slugs) == 0:
+            self._db_path.unlink(missing_ok=True)
             return
+        import numpy as np
+
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        hashes_arr = np.array([self._hashes.get(s, "") for s in self._slugs])
-        np.savez(
-            self._db_path,
-            slugs=np.array(self._slugs),
-            hashes=hashes_arr,
-            vectors=self._vectors,
+        slugs_arr = np.array(self._slugs, dtype=str)
+        hashes_arr = np.array([self._hashes.get(s, "") for s in self._slugs], dtype=str)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".embeddings-", suffix=".npz", dir=self._db_path.parent
         )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                np.savez(
+                    handle,
+                    slugs=slugs_arr,
+                    hashes=hashes_arr,
+                    vectors=self._vectors,
+                )
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self._db_path)
+        finally:
+            if os.path.exists(tmp_name):
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
 
     def _lazy_index_from_wiki(self) -> None:
-        """无持久化索引时，读 wiki/ 建索引。
-
-        list_wiki_pages() 用 wiki_dir()（从 OKS_ROOT env / cwd），
-        不接 root 参数——OKS 调 backend 时 cwd 已是 knowledge root。
-        """
+        """Build persisted embeddings directly from ``self.root / wiki``."""
+        wiki_root = self.root / "wiki"
+        if not wiki_root.is_dir():
+            return
         try:
-            from knowledge_studio.store import list_wiki_pages
+            from knowledge_studio.recall import is_recallable_wiki_page
+            from knowledge_studio.store import parse_wiki_file
         except Exception:
             return
         try:
-            pages = list_wiki_pages()
-            if pages:
-                self.index(pages)
+            pages = []
+            for f in sorted(wiki_root.rglob("*.md")):
+                if f.name == "INDEX.md":
+                    continue
+                meta = parse_wiki_file(f)
+                if not meta or not is_recallable_wiki_page(meta):
+                    continue
+                pages.append(meta)
+            self.index(pages, complete=True)
         except Exception:
             pass
 

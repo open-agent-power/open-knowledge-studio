@@ -38,11 +38,15 @@ export function createKnowledgeView({ dom, state, actions, api }) {
     selected = null,
     readSequence = 0,
     reviewReader = null,
-    reviewDialog = null;
+    reviewDialog = null,
+    lastQuery = null,
+    navHistory = [],
+    wideDetail = false;
   function destroy() {
     reviewReader?.close();
     reviewDialog?.remove();
     reviewReader = reviewDialog = null;
+    navHistory = [];
     ticket++;
     readSequence++;
     dispose();
@@ -74,6 +78,10 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       expanded.clear();
       depth = 1;
       selected = null;
+      lastQuery = null;
+      navHistory = [];
+      wideDetail = false;
+      shell.classList.remove("wide-detail");
       querySequence++; query = ''; queryMode = false; hits = []; search.value = ''; info.textContent = '';
       hidden.clear(); only = null; selection = []; visibleState = 'all';
       categories.clear(); Object.keys(categoryLabels).forEach(k => categories.add(k));
@@ -179,30 +187,122 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         );
       }
     }
-    async function select(node) {
+    function findAncestors(items, targetId, chain = []) {
+      for (const item of items) {
+        if (item.id === targetId) return chain;
+        if (item.children) {
+          const found = findAncestors(item.children, targetId, [...chain, item]);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+    async function select(node, options = {}) {
       if (current !== ticket) return;
+      const { fromHistory = false, keepExpanded = false } = options;
       const sequence = ++readSequence;
       let article = null;
+      if (!fromHistory && selected && selected !== node.id) {
+        if (navHistory[navHistory.length - 1] !== selected) {
+          navHistory.push(selected);
+          if (navHistory.length > 50) navHistory.shift();
+        }
+      }
+      if (queryMode && !hits.some((h) => h.nodeId === node.id)) {
+        queryMode = false;
+        query = "";
+      } else if (query && !node.children) {
+        const qLower = query.trim().toLocaleLowerCase();
+        const selfMatches = [node.title, node.path, ...(node.tags || [])].some((v) =>
+          String(v || "").toLocaleLowerCase().includes(qLower),
+        );
+        if (!selfMatches) query = "";
+      }
       revealNode(roots, node.id, expanded);
       selected = node.id;
       aside.hidden = false;
       shell.classList.add("with-detail");
       aside.replaceChildren();
+      aside.scrollTop = 0;
       const heading = el("header"),
         close = button("×", () => {
           readSequence++;
           selected = null;
+          navHistory = [];
+          wideDetail = false;
+          shell.classList.remove("wide-detail");
           aside.hidden = true;
           shell.classList.remove("with-detail");
           paint();
         });
       close.setAttribute("aria-label", "关闭详情");
-      heading.append(el("h2", null, node.title), close);
+      const headerActions = el("div", "detail-header-actions");
+      if (!node.children) {
+        const expandBtn = button(wideDetail ? "恢复分栏" : "展开阅读", () => {
+          wideDetail = !wideDetail;
+          shell.classList.toggle("wide-detail", wideDetail);
+          expandBtn.textContent = wideDetail ? "恢复分栏" : "展开阅读";
+        }, "soft");
+        expandBtn.setAttribute("aria-label", "切换宽屏阅读");
+        headerActions.append(expandBtn);
+      }
+      headerActions.append(close);
+      heading.append(el("h2", null, node.title), headerActions);
       aside.append(heading);
+      const ancestors = findAncestors(roots, node.id) || [];
+      const parentNode = ancestors.length ? ancestors[ancestors.length - 1] : null;
+      while (navHistory.length && !findNode(roots, navHistory[navHistory.length - 1])) {
+        navHistory.pop();
+      }
+      const prevNode = navHistory.length ? findNode(roots, navHistory[navHistory.length - 1]) : null;
+      if (prevNode || parentNode || lastQuery) {
+        const backBar = el("div", "reader-nav-bar");
+        if (prevNode) {
+          const backBtn = button("← 返回", () => {
+            const prevId = navHistory.pop();
+            const target = prevId ? findNode(roots, prevId) : null;
+            if (target) void select(target, { fromHistory: true, keepExpanded: true });
+          }, "soft");
+          backBtn.title = `返回：${prevNode.title}`;
+          backBtn.setAttribute("aria-label", `返回 ${prevNode.title}`);
+          backBar.append(backBtn);
+        }
+        if (parentNode && (!prevNode || prevNode.id !== parentNode.id)) {
+          const upBtn = button(prevNode ? "↑ 上一级" : "← 返回上一级", () => {
+            void select(parentNode, { keepExpanded: true });
+          }, "soft");
+          upBtn.title = `上一级：${parentNode.title}`;
+          upBtn.setAttribute("aria-label", `返回上一级 ${parentNode.title}`);
+          backBar.append(upBtn);
+        }
+        if (lastQuery) {
+          backBar.append(
+            button(`← 返回搜索结果 (${lastQuery.hits.length})`, () => renderQueryPanel(), "soft"),
+          );
+        }
+        aside.append(backBar);
+      }
+      if (ancestors.length) {
+        const crumb = el("nav", "reader-breadcrumb");
+        crumb.setAttribute("aria-label", "层级路径");
+        ancestors.forEach((ancestor, idx) => {
+          if (idx > 0) crumb.append(el("span", "reader-crumb-sep", "›"));
+          const crumbBtn = button(ancestor.title, () => {
+            void select(ancestor, { keepExpanded: true });
+          }, "reader-crumb");
+          crumbBtn.title = `跳转到：${ancestor.title}`;
+          crumb.append(crumbBtn);
+        });
+        aside.append(crumb);
+      }
       if (node.children) {
-        expanded.has(node.id)
-          ? expanded.delete(node.id)
-          : expanded.add(node.id);
+        if (keepExpanded) {
+          expanded.add(node.id);
+        } else {
+          expanded.has(node.id)
+            ? expanded.delete(node.id)
+            : expanded.add(node.id);
+        }
         aside.append(
           el(
             "span",
@@ -254,7 +354,7 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         aside.append(branchTools);
         for (const child of node.children)
           aside.append(
-            button(child.title, () => select(child), "knowledge-child"),
+            button(child.title, () => select(child, { keepExpanded: true }), "knowledge-child"),
           );
       } else {
         aside.append(
@@ -354,31 +454,81 @@ export function createKnowledgeView({ dom, state, actions, api }) {
           aside.append(attrs);
         }
         if (current !== ticket) return;
+        const pointById = new Map();
+        for (const domain of map.domains || []) {
+          for (const cluster of domain.clusters || []) {
+            for (const point of cluster.points || []) pointById.set(point.id, point);
+          }
+        }
+        const findInRoots = (targetId) => {
+          const walk = (items) => {
+            for (const item of items) {
+              if (item.id === targetId) return item;
+              const found = item.children && walk(item.children);
+              if (found) return found;
+            }
+          };
+          return walk(roots);
+        };
         const related = (node.relations || []).filter((item) => item.resolved);
         if (related.length) {
-          aside.append(el("div", "detail-meta", "关联"));
+          aside.append(el("div", "detail-meta", `关联 (${related.length})`));
           for (const relation of related) {
-            const other = map.domains
-              .flatMap((d) => d.clusters.flatMap((c) => c.points))
-              .find((p) => p.id === relation.target_id);
+            const other = pointById.get(relation.target_id);
             if (other)
               aside.append(
                 button(
                   other.title,
                   () => {
-                    const find = (items) => {
-                      for (const item of items) {
-                        if (item.id === other.id) return item;
-                        const found = item.children && find(item.children);
-                        if (found) return found;
-                      }
-                    };
-                    const target = find(roots);
-                    if (target) select(target);
+                    const target = findInRoots(other.id);
+                    if (target) void select(target);
                   },
                   "knowledge-child",
                 ),
               );
+          }
+        }
+        const outgoingIds = new Set(related.map((item) => item.target_id));
+        const seenBack = new Set();
+        const backlinks = [];
+        const addBacklink = (sourceId, relationLabel) => {
+          if (!sourceId || sourceId === node.id || outgoingIds.has(sourceId) || seenBack.has(sourceId)) return;
+          const sourcePoint = pointById.get(sourceId);
+          if (!sourcePoint) return;
+          seenBack.add(sourceId);
+          backlinks.push({ point: sourcePoint, relation: relationLabel || "引用" });
+        };
+        for (const candidate of pointById.values()) {
+          if (candidate.id === node.id) continue;
+          for (const rel of candidate.relations || []) {
+            if (rel.resolved && rel.target_id === node.id) {
+              addBacklink(candidate.id, rel.type_label || rel.type || rel.kind);
+            }
+          }
+        }
+        for (const edge of [...(map.edges || []), ...(contexts?.edges || [])]) {
+          for (const claim of edge.claims || []) {
+            if (claim.to === node.id) {
+              addBacklink(claim.from, edge.type_label || edge.type || claim.raw_type);
+            }
+          }
+          if (edge.to === node.id && edge.from) {
+            addBacklink(edge.from, edge.relation || edge.type_label || edge.kind || edge.type);
+          }
+        }
+        if (backlinks.length) {
+          aside.append(el("div", "detail-meta", `反向关联 (${backlinks.length})`));
+          for (const item of backlinks) {
+            const backBtn = button(
+              item.point.title,
+              () => {
+                const target = findInRoots(item.point.id);
+                if (target) void select(target);
+              },
+              "knowledge-child",
+            );
+            backBtn.append(el("small", "detail-meta", item.relation));
+            aside.append(backBtn);
           }
         }
       }
@@ -393,6 +543,28 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         article.innerHTML = file.body_html;
         const first = article.firstElementChild;
         if (first && /^H[1-6]$/.test(first.tagName) && first.textContent.trim() === node.title.trim()) first.remove();
+        if (typeof article.querySelectorAll === 'function') {
+          const headings = [...article.querySelectorAll('h2, h3')].filter(
+            (item) => (item.textContent || '').trim().length > 0,
+          );
+          if (headings.length >= 3) {
+            const toc = el('details', 'reader-toc');
+            toc.open = headings.length <= 8;
+            toc.append(el('summary', null, `目录 (${headings.length})`));
+            const tocList = el('div', 'reader-toc-list');
+            for (const item of headings) {
+              tocList.append(
+                button(
+                  (item.tagName === 'H3' ? '· ' : '') + item.textContent.trim(),
+                  () => item.scrollIntoView?.({ behavior: 'smooth', block: 'start' }),
+                  item.tagName === 'H3' ? 'reader-toc-item sub' : 'reader-toc-item',
+                ),
+              );
+            }
+            toc.append(tocList);
+            article.before(toc);
+          }
+        }
       } catch (error) {
         if (current !== ticket || sequence !== readSequence || selected !== node.id) return;
         article.replaceChildren(el('p',null,'这份文档暂时无法打开。'),button('重试',()=>void select(node),'soft'));
@@ -406,6 +578,7 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       query = search.value;
       queryMode = false;
       hits = [];
+      lastQuery = null;
       info.textContent = "";
       paint();
     };
@@ -415,6 +588,96 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         void runQuery();
       }
     };
+    function renderQueryPanel() {
+      if (!lastQuery) return;
+      queryMode = true;
+      query = lastQuery.text;
+      const { text, elapsed, result } = lastQuery;
+      const queryHits = lastQuery.hits;
+      selected = null;
+      aside.hidden = false;
+      shell.classList.add("with-detail");
+      aside.replaceChildren();
+      aside.scrollTop = 0;
+      const header = el("header");
+      const close = button("×", () => {
+        aside.hidden = true;
+        shell.classList.remove("with-detail", "wide-detail");
+        wideDetail = false;
+      });
+      close.setAttribute("aria-label", "关闭详情");
+      header.append(el("h2", null, text), close);
+      aside.append(header);
+      const diag = result.diagnostics || {};
+      const backend = diag.actual_backends?.join(", ") || "未报告";
+      info.textContent = diag.abstained
+        ? `${elapsed} ms · 已拒答`
+        : `${elapsed} ms · ${queryHits.length} 命中`;
+      aside.append(
+        el("div", "detail-meta", `${backend} · ${elapsed} ms（请求往返）`),
+      );
+      if (diag.abstained) {
+        const banner = el("div", "query-abstention");
+        const topScore = diag.score_summary?.top_score;
+        banner.append(
+          el("strong", null, `已拒答：全部候选低于阈值 min_score=${diag.min_score}`),
+          el(
+            "span",
+            null,
+            topScore !== undefined
+              ? `最高候选分 ${Number(topScore).toFixed(2)}；可在「参数」页调整 recall_min_score。`
+              : "未检索到足够相关的页面。",
+          ),
+        );
+        aside.append(banner);
+      }
+      if (diag.call_trace) aside.append(callTimeline(dom, diag.call_trace));
+      for (const hit of queryHits) {
+        const row = button(
+          "",
+          () => {
+            const target = findNode(roots, hit.nodeId);
+            if (target) void select(target);
+          },
+          "knowledge-child query-hit-card",
+        );
+        row.disabled = !hit.nodeId;
+        row.title = hit.nodeId || "不在当前图谱中";
+        row.append(el("strong", null, hit.title || hit.slug || "未命名"));
+        const relScore = Number(hit.relevance ?? hit.score);
+        row.append(
+          el(
+            "small",
+            "detail-meta",
+            `${hit.domain ? hit.domain + " · " : ""}相关性 ${Number.isFinite(relScore) ? relScore.toFixed(3) : "—"}${hit.nodeId ? "" : " · 图谱未收录"}`,
+          ),
+        );
+        if (hit.body_preview) {
+          row.append(el("p", "hit-snippet", hit.body_preview));
+        }
+        if (Array.isArray(hit.reasons) && hit.reasons.length) {
+          row.append(el("small", "hit-reasons", hit.reasons.slice(0, 3).join(" · ")));
+        } else if (hit.score_components) {
+          const sc = hit.score_components;
+          const nodeLabel = typeof sc.node === "string"
+            ? sc.node
+            : sc.node?.heading || sc.node?.title || (Number.isInteger(sc.node?.index) ? `节点 #${sc.node.index + 1}` : "");
+          const chips = [
+            nodeLabel ? `命中：${nodeLabel}` : "",
+            sc.injection_boost > 1 ? `加权 ×${sc.injection_boost}` : "",
+          ].filter(Boolean);
+          if (chips.length) row.append(el("small", "hit-reasons", chips.join(" · ")));
+        }
+        aside.append(row);
+      }
+      const diagnostics = el("details", "node-attributes");
+      diagnostics.append(
+        el("summary", null, "诊断"),
+        el("pre", null, JSON.stringify(diag, null, 2)),
+      );
+      aside.append(diagnostics);
+      paint();
+    }
     async function runQuery() {
       const text = search.value.trim();
       if (!text) return;
@@ -433,53 +696,9 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         queryMode = true;
         for (const hit of hits)
           if (hit.nodeId) revealNode(roots, hit.nodeId, expanded);
-        selected = null;
-        aside.hidden = false;
-        shell.classList.add("with-detail");
-        aside.replaceChildren();
-        const header = el("header");
-        const close = button("×", () => {
-          aside.hidden = true;
-          shell.classList.remove("with-detail");
-        });
-        close.setAttribute("aria-label", "关闭详情");
-        header.append(el("h2", null, text), close);
-        aside.append(header);
         const elapsed = Math.round(performance.now() - start);
-        info.textContent = `${elapsed} ms · ${hits.length} 命中`;
-        const backend =
-          result.diagnostics?.actual_backends?.join(", ") || "未报告";
-        aside.append(
-          el("div", "detail-meta", `${backend} · ${elapsed} ms（请求往返）`),
-        );
-        if (result.diagnostics?.call_trace) aside.append(callTimeline(dom, result.diagnostics.call_trace));
-        for (const hit of hits) {
-          const row = button(
-            hit.title || hit.slug,
-            () => {
-              const target = findNode(roots, hit.nodeId);
-              if (target) void select(target);
-            },
-            "knowledge-child",
-          );
-          row.disabled = !hit.nodeId;
-          row.title = hit.nodeId || "不在当前图谱中";
-          row.append(
-            el(
-              "small",
-              "detail-meta",
-              `相关性 ${Number.isFinite(hit.relevance ?? hit.score) ? Number(hit.relevance ?? hit.score).toFixed(3) : "—"}${hit.nodeId ? "" : " · 图谱未收录"}`,
-            ),
-          );
-          aside.append(row);
-        }
-        const diagnostics = el("details", "node-attributes");
-        diagnostics.append(
-          el("summary", null, "诊断"),
-          el("pre", null, JSON.stringify(result.diagnostics || {}, null, 2)),
-        );
-        aside.append(diagnostics);
-        paint();
+        lastQuery = { text, elapsed, result, hits };
+        renderQueryPanel();
       } catch (error) {
         if (current === ticket) {
           info.textContent = "查询失败";
@@ -488,6 +707,27 @@ export function createKnowledgeView({ dom, state, actions, api }) {
       } finally {
         if (current === ticket) run.disabled = false;
       }
+    }
+    function findByPathOrSlug(targetPath) {
+      if (!targetPath) return null;
+      const clean = String(targetPath).replace(/^oks:\/\//, "").replace(/\\/g, "/");
+      const stem = clean.split("/").pop()?.replace(/\.md$/i, "");
+      const walk = (items) => {
+        for (const item of items) {
+          if (!item.children) {
+            const p = (item.path || "").replace(/\\/g, "/");
+            const pStem = p.split("/").pop()?.replace(/\.md$/i, "");
+            if (p === clean || p.endsWith("/" + clean) || (stem && pStem === stem) || item.id === clean) {
+              return item;
+            }
+          } else {
+            const found = walk(item.children);
+            if (found) return found;
+          }
+        }
+        return null;
+      };
+      return walk(roots);
     }
     async function refresh() {
       try {
@@ -509,7 +749,17 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         signature = next;
         [map, usage, skills, contexts, activity] = result;
         roots = knowledgeOverview(knowledgeTree(map, usage, skills, contexts));
-        paint();
+        if (state.pendingNodePath) {
+          const pendingTarget = findByPathOrSlug(state.pendingNodePath);
+          state.pendingNodePath = null;
+          if (pendingTarget) {
+            await select(pendingTarget);
+          } else {
+            paint();
+          }
+        } else {
+          paint();
+        }
         const warnings = [
           ...(usage.warnings || []),
           ...(skills.warnings || []),
@@ -521,11 +771,27 @@ export function createKnowledgeView({ dom, state, actions, api }) {
         if (current === ticket) actions.status(error.message);
       }
     }
+    openNodeFn = async (targetPath) => {
+      if (current !== ticket) return;
+      const target = findByPathOrSlug(targetPath);
+      if (target) {
+        state.pendingNodePath = null;
+        await select(target);
+      } else {
+        state.pendingNodePath = targetPath;
+        await refresh();
+      }
+    };
     await refresh();
     if (current === ticket)
       timer = setInterval(() => {
         if (!document.hidden) void refresh();
       }, 10000);
   }
-  return { render, destroy };
+  let openNodeFn = null;
+  return {
+    render,
+    openByPath: (targetPath) => openNodeFn?.(targetPath),
+    destroy,
+  };
 }

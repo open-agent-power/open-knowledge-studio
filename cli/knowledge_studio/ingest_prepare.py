@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import json
 import os as _os
+import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 from hashlib import sha256 as _sha256
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from importlib.resources import files as _resource_files
 
+from knowledge_studio.mail_media import MAX_IMAGE_BYTES, RASTER, find_images
 from knowledge_studio.store import repo_root
 from knowledge_studio.security.redaction import redact_text
 from knowledge_studio.security.sensitive_fields import REDACTED
@@ -130,6 +134,7 @@ def prepare_ingest(source: str, kb_root: Path | None = None) -> dict[str, Any]:
     _artifact_hash = ""
     _sensitive_redacted = False
     _redaction_count = 0
+    _archived_assets: list[dict[str, str]] = []
     _missing_assets: list[str] = []
     if access_mode == "local_file":
         try:
@@ -221,11 +226,20 @@ def prepare_ingest(source: str, kb_root: Path | None = None) -> dict[str, Any]:
     # ── For text sources: pre-fill evidence ──
     text_ready = False
     if is_text and source_bytes:
-        # Write artifact
+        text_content = source_bytes.decode("utf-8", errors="replace")
+        if Path(source).suffix.lower() == ".md":
+            text_content, _archived_assets, _missing_assets = _archive_markdown_images(
+                Path(source), text_content, artifacts_dir
+            )
+            if _archived_assets:
+                source_bytes = text_content.encode("utf-8")
+                _artifact_hash = _sha256(source_bytes).hexdigest()
+                manifest["primary_artifact"]["sha256"] = _artifact_hash
+
+        # Write artifact (after optional image archiving/rewriting)
         (artifacts_dir / artifact_path).write_bytes(source_bytes)
 
         # Pre-fill evidence record with text content
-        text_content = source_bytes.decode("utf-8", errors="replace")
         manifest["evidence_records"] = [
             {
                 "evidence_id": f"ev-{uuid.uuid4().hex[:12]}",
@@ -256,23 +270,13 @@ def prepare_ingest(source: str, kb_root: Path | None = None) -> dict[str, Any]:
         ]
         text_ready = True
 
-        # ── Record sanitization metadata (never the secret itself) ──
+        # ── Record sanitization & asset metadata (never the secret itself) ──
         if _sensitive_redacted:
             manifest["notes"]["sensitive_content_redacted"] = True
             manifest["notes"]["redaction_count"] = _redaction_count
-
-        # ── Scan Markdown for missing local image references ──
-        _md_image_refs: list[str] = []
-        _missing_assets: list[str] = []
-        _md_image_re = __import__("re").compile(r'!\[[^\]]*\]\(([^)]+)\)')
-        _md_image_refs = _md_image_re.findall(text_content)
-        for _ref in _md_image_refs:
-            # Skip URL and data-URI references (not locally checkable)
-            if _ref.startswith(("http://", "https://", "data:")):
-                continue
-            _img_path = Path(source).parent / _ref if not Path(_ref).is_absolute() else Path(_ref)
-            if not _img_path.exists():
-                _missing_assets.append(_ref)
+        if _archived_assets:
+            manifest["notes"]["archived_assets"] = _archived_assets
+            manifest["notes"]["archived_assets_count"] = len(_archived_assets)
 
         if _missing_assets:
             manifest["status"] = "partial"
@@ -342,6 +346,8 @@ def prepare_ingest(source: str, kb_root: Path | None = None) -> dict[str, Any]:
     ]
     if is_text and source_bytes:
         files_generated.append(f"artifacts/{artifact_path}")
+        for item in _archived_assets:
+            files_generated.append(f"artifacts/{item['archived']}")
 
     # ── For text_ready sources: persist work/ output for provenance check ──
     if text_ready and source_bytes:
@@ -373,6 +379,8 @@ def prepare_ingest(source: str, kb_root: Path | None = None) -> dict[str, Any]:
         "text_ready": text_ready,
         "sensitive_content_redacted": _sensitive_redacted,
         "redaction_count": _redaction_count,
+        "archived_assets": _archived_assets,
+        "archived_assets_count": len(_archived_assets),
         "status": manifest.get("status", "complete"),
         "missing_assets": _missing_assets,
         "recipe": recipe,
@@ -382,6 +390,117 @@ def prepare_ingest(source: str, kb_root: Path | None = None) -> dict[str, Any]:
 
 
 # ── helpers ─────────────────────────────────────────────────────────
+
+
+def _has_symlink_component(base: Path, candidate: Path) -> bool:
+    """Return True if *candidate* or any relative segment below *base* is a symlink."""
+    try:
+        rel = candidate.relative_to(base)
+    except ValueError:
+        return candidate.is_symlink()
+    cur = base
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def _resolve_local_image(source_path: Path, target: str) -> Path | None:
+    """Resolve a local standard/Obsidian Markdown raster image without following symlinks."""
+    cleaned = unquote(target.strip().strip("<>")).replace("\\", "/").strip()
+    if not cleaned or "\x00" in cleaned or cleaned.startswith("//"):
+        return None
+    if re.match(r"^[a-z][\w+.-]*:", cleaned, re.I) and not re.match(r"^[a-z]:/", cleaned, re.I):
+        return None
+    raw_ref = Path(cleaned)
+    source_dir = source_path.expanduser().resolve().parent
+    if raw_ref.is_absolute():
+        candidates = [raw_ref]
+    else:
+        candidates = [source_dir / raw_ref]
+        if "/" not in cleaned:
+            candidates.extend([
+                source_dir / "assets" / cleaned,
+                source_dir / "attachments" / cleaned,
+            ])
+    for cand in candidates:
+        try:
+            if not cand.exists() or not cand.is_file():
+                continue
+            if raw_ref.is_absolute():
+                if cand.is_symlink():
+                    continue
+            elif _has_symlink_component(source_dir, cand):
+                continue
+            resolved = cand.resolve()
+            if resolved.suffix.lower() not in RASTER:
+                continue
+            if resolved.stat().st_size > MAX_IMAGE_BYTES:
+                continue
+            return resolved
+        except OSError:
+            continue
+    return None
+
+
+def _safe_asset_name(original_path: Path) -> str:
+    suffix = original_path.suffix.lower()
+    stem = re.sub(r"[^\w.\-]+", "-", original_path.stem).strip(".-") or "image"
+    return f"{stem[:80]}{suffix}"
+
+
+def _archive_markdown_images(
+    source_path: Path,
+    text: str,
+    artifacts_dir: Path,
+) -> tuple[str, list[dict[str, str]], list[str]]:
+    """Copy local Markdown/Obsidian images into ``artifacts/assets/`` and rewrite links."""
+    matches = find_images(text)
+    if not matches:
+        return text, [], []
+
+    assets_subdir = artifacts_dir / "assets"
+    archived: list[dict[str, str]] = []
+    missing: list[str] = []
+    sha_to_rel: dict[str, str] = {}
+    used_names: dict[str, str] = {}
+    replacements: list[tuple[int, int, str]] = []
+
+    for start, end, target, label in matches:
+        cleaned = target.strip().strip("<>")
+        if cleaned.lower().startswith(("http://", "https://", "data:")):
+            continue
+        resolved = _resolve_local_image(source_path, target)
+        if resolved is None:
+            missing.append(target)
+            continue
+        payload = resolved.read_bytes()
+        img_sha = _sha256(payload).hexdigest()
+        rel_asset = sha_to_rel.get(img_sha)
+        if rel_asset is None:
+            assets_subdir.mkdir(parents=True, exist_ok=True)
+            candidate_name = _safe_asset_name(resolved)
+            if candidate_name in used_names and used_names[candidate_name] != img_sha:
+                candidate_name = f"{img_sha[:8]}-{candidate_name}"
+            used_names[candidate_name] = img_sha
+            dest = assets_subdir / candidate_name
+            if not dest.exists():
+                dest.write_bytes(payload)
+            rel_asset = f"assets/{candidate_name}"
+            sha_to_rel[img_sha] = rel_asset
+            archived.append({
+                "original": target,
+                "archived": rel_asset,
+                "sha256": img_sha,
+            })
+        alt = label or Path(rel_asset).name
+        replacements.append((start, end, f"![{alt}]({rel_asset})"))
+
+    rewritten = text
+    for start, end, repl in reversed(replacements):
+        rewritten = rewritten[:start] + repl + rewritten[end:]
+    return rewritten, archived, missing
 
 
 def _hash_file(path: Path, chunk_size: int = 1024 * 1024) -> str:

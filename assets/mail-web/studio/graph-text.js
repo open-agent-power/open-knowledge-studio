@@ -103,8 +103,15 @@ export function wrapLabel(title, limit=22, maxLines=3) {
     if(rest.length<=size) {lines.push(rest.join('').trim());break;}
     if(lines.length===rows-1) {lines.push(rest.slice(0,Math.max(0,size-1)).join('').trimEnd()+'…');break;}
     let take=size;
-    for(let index=size;index>=Math.ceil(size*.6);index--) {
-      if(/\s|[，、；：,;:]/u.test(rest[index-1])) {take=index;break;}
+    const minBreak=Math.ceil(size*.6);
+    for(let index=size;index>=minBreak;index--) {
+      if(/\s|[，、；：,;:\-/·]/u.test(rest[index-1])) {take=index;break;}
+    }
+    if(take===size && /[A-Za-z0-9]/.test(rest[size-1]) && /[A-Za-z0-9]/.test(rest[size] || '')) {
+      const floor=Math.ceil(size*.45);
+      for(let index=minBreak-1;index>=floor;index--) {
+        if(/\s|[，、；：,;:\-/·]/u.test(rest[index-1])) {take=index;break;}
+      }
     }
     lines.push(rest.slice(0,take).join('').trim());
     rest=Array.from(rest.slice(take).join('').trimStart());
