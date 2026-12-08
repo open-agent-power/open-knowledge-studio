@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import re
 import shutil
@@ -12,16 +13,24 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import unquote
 
 from oks_connector.route import is_url
 from oks_connector._shared import prepare_output, sha256_file, write_json, write_jsonl
 from oks_connector.constants import SCHEMA_VERSION
 from oks_connector._shared import common_metadata, coverage_report, source_identity
 
+_PLAIN_TEXT_SUFFIXES = frozenset({".md", ".txt", ".csv"})
+_WIKI_IMAGE_PATTERN = re.compile(r"(?<!\\)!\[\[([^\]|\n]+?)(?:\|([^\]\n]*))?\]\]")
+_WIKI_SIZE_PATTERN = re.compile(r"^\s*\d+(?:\s*x\s*\d+)?\s*$", re.I)
+_RASTER_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
 
 def markdown_asset_references(markdown: str) -> list[str]:
     values = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", markdown)
     values.extend(re.findall(r'<img\s+[^>]*src=["\']([^"\']+)', markdown))
+    for match in _WIKI_IMAGE_PATTERN.finditer(markdown):
+        values.append(match.group(1).strip())
     return [value.strip().split()[0].strip("<>") for value in values]
 
 
@@ -34,6 +43,16 @@ def neutralize_unresolved_images(markdown: str, unresolved: set[str]) -> str:
 
     value = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", replace_markdown, markdown)
 
+    def replace_wiki(match: re.Match[str]) -> str:
+        target = match.group(1).strip()
+        pipe = (match.group(2) or "").strip()
+        alt = "" if not pipe or _WIKI_SIZE_PATTERN.match(pipe) else pipe
+        if target not in unresolved:
+            return match.group(0)
+        return f"> 未映射图片引用：`{target}`（原alt：{alt or '无'}）"
+
+    value = _WIKI_IMAGE_PATTERN.sub(replace_wiki, value)
+
     def replace_html(match: re.Match[str]) -> str:
         target = match.group(1)
         if target not in unresolved:
@@ -41,6 +60,107 @@ def neutralize_unresolved_images(markdown: str, unresolved: set[str]) -> str:
         return f"<!-- 未映射图片引用：{target} -->"
 
     return re.sub(r'<img\s+[^>]*src=["\']([^"\']+)["\'][^>]*>', replace_html, value)
+
+
+def _redact_plain_text(text: str) -> tuple[str, int]:
+    """Redact credentials when core redaction helpers are importable."""
+    try:
+        from knowledge_studio.security.redaction import redact_text
+        from knowledge_studio.security.sensitive_fields import REDACTED
+    except ImportError:
+        return text, 0
+    sanitized = redact_text(text)
+    return sanitized, sanitized.count(REDACTED)
+
+
+def _find_markdown_images_safe(markdown: str) -> list[tuple[int, int, str, str]]:
+    """Find standard and Obsidian image references outside fenced/inline code."""
+    try:
+        from knowledge_studio.mail_media import find_images
+
+        return find_images(markdown)
+    except ImportError:
+        found: list[tuple[int, int, str, str]] = [
+            (m.start(), m.end(), m.group(2), m.group(1))
+            for m in re.finditer(r"(?<!\\)!\[([^\]]*)\]\((<[^>]+>|[^)\n]+?)\)", markdown)
+        ]
+        for m in _WIKI_IMAGE_PATTERN.finditer(markdown):
+            pipe = (m.group(2) or "").strip()
+            alt = "" if not pipe or _WIKI_SIZE_PATTERN.match(pipe) else pipe
+            found.append((m.start(), m.end(), m.group(1).strip(), alt))
+        found.sort(key=lambda item: item[0])
+        return found
+
+
+def archive_local_markdown_images(
+    source: Path, markdown: str, assets_dir: Path
+) -> tuple[str, list[str]]:
+    """Archive local/Obsidian images referenced by plain Markdown into assets/local-media/."""
+    if source.suffix.lower() != ".md":
+        return markdown, []
+    matches = _find_markdown_images_safe(markdown)
+    if not matches:
+        return markdown, []
+    source_dir = source.expanduser().resolve().parent
+    local_dir = assets_dir / "local-media"
+    archived: list[str] = []
+    sha_to_asset: dict[str, str] = {}
+    used_names: dict[str, str] = {}
+    replacements: list[tuple[int, int, str]] = []
+
+    for start, end, target, label in matches:
+        cleaned = unquote(target.strip().strip("<>")).replace("\\", "/").strip()
+        if (
+            not cleaned
+            or "\x00" in cleaned
+            or cleaned.startswith(("//", "assets/"))
+            or is_url(cleaned)
+            or cleaned.lower().startswith("data:")
+            or (re.match(r"^[a-z][\w+.-]*:", cleaned, re.I) and not re.match(r"^[a-z]:/", cleaned, re.I))
+        ):
+            continue
+        raw_ref = Path(cleaned)
+        candidates = (
+            [raw_ref]
+            if raw_ref.is_absolute()
+            else [
+                source_dir / raw_ref,
+                *((source_dir / "assets" / cleaned, source_dir / "attachments" / cleaned) if "/" not in cleaned else ()),
+            ]
+        )
+        chosen: Path | None = None
+        for cand in candidates:
+            try:
+                if cand.is_file() and not cand.is_symlink() and cand.suffix.lower() in _RASTER_SUFFIXES:
+                    chosen = cand.resolve()
+                    break
+            except OSError:
+                continue
+        if chosen is None or chosen.stat().st_size > 25 * 1024 * 1024:
+            continue
+        payload = chosen.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        rel_asset = sha_to_asset.get(digest)
+        if rel_asset is None:
+            local_dir.mkdir(parents=True, exist_ok=True)
+            stem = re.sub(r"[^\w.\-]+", "-", chosen.stem).strip(".-") or "image"
+            name = f"{stem[:80]}{chosen.suffix.lower()}"
+            if name in used_names and used_names[name] != digest:
+                name = f"{digest[:8]}-{name}"
+            used_names[name] = digest
+            dest = local_dir / name
+            if not dest.exists():
+                dest.write_bytes(payload)
+            rel_asset = f"assets/local-media/{name}"
+            sha_to_asset[digest] = rel_asset
+            archived.append(rel_asset)
+        alt = label or Path(rel_asset).name
+        replacements.append((start, end, f"![{alt}]({rel_asset})"))
+
+    rewritten = markdown
+    for start, end, repl in reversed(replacements):
+        rewritten = rewritten[:start] + repl + rewritten[end:]
+    return rewritten, archived
 
 
 def markitdown_text(source: Path, markdown: Path | None) -> str:
@@ -52,6 +172,8 @@ def markitdown_text(source: Path, markdown: Path | None) -> str:
     try:
         from markitdown import MarkItDown, StreamInfo
     except ImportError as exc:
+        if source.suffix.lower() in _PLAIN_TEXT_SUFFIXES:
+            return source.read_text(encoding="utf-8", errors="replace")
         raise RuntimeError(
             "MarkItDown is not installed in this interpreter; install it or pass --markdown"
         ) from exc
@@ -333,6 +455,9 @@ def package_markitdown(args: argparse.Namespace) -> Path:
     if not source.is_file():
         raise FileNotFoundError(source)
     document = markitdown_text(source, args.markdown)
+    redaction_count = 0
+    if source.suffix.lower() in _PLAIN_TEXT_SUFFIXES:
+        document, redaction_count = _redact_plain_text(document)
     output = prepare_output(args.output, args.overwrite)
     assets_dir = output / "assets"
     original_dir = assets_dir / "original"
@@ -350,6 +475,10 @@ def package_markitdown(args: argparse.Namespace) -> Path:
         mapped_document, docx_document_images(source)
     )
     mapped_reference_count += docx_mapped_reference_count
+    mapped_document, local_media_assets = archive_local_markdown_images(
+        source, mapped_document, assets_dir
+    )
+    mapped_reference_count += len(local_media_assets)
     mapped_document, data_image_assets, failed_data_images = extract_markdown_data_images(
         mapped_document, assets_dir
     )
@@ -376,6 +505,10 @@ def package_markitdown(args: argparse.Namespace) -> Path:
     )
     warnings = list(args.warning)
     warnings.append("MarkItDown正文和结构未经人工校对")
+    if redaction_count:
+        warnings.append(
+            f"已自动脱敏 {redaction_count} 处疑似密钥/凭证；原始文件保留在 assets/original/"
+        )
     empty_document = not packaged_document.strip()
     if empty_document:
         warnings.append("MarkItDown未提取到可见正文；仅保留原始文件和失败现场")
@@ -432,10 +565,12 @@ def package_markitdown(args: argparse.Namespace) -> Path:
         "review_status": "pending",
         "evidence_count": evidence_count,
         "slide_count": slide_count,
-        "asset_count": 1 + len(ppt_media_assets) + len(docx_media_assets) + len(data_image_assets),
-        "embedded_media_count": len(ppt_media_assets) + len(docx_media_assets) + len(data_image_assets),
+        "asset_count": 1 + len(ppt_media_assets) + len(docx_media_assets) + len(local_media_assets) + len(data_image_assets),
+        "embedded_media_count": len(ppt_media_assets) + len(docx_media_assets) + len(local_media_assets) + len(data_image_assets),
         "ppt_media_count": len(ppt_media_assets),
         "docx_media_count": len(docx_media_assets),
+        "local_media_count": len(local_media_assets),
+        "redaction_count": redaction_count,
         "data_uri_image_count": len(data_image_assets),
         "failed_data_uri_image_count": failed_data_images,
         "markdown_asset_references": len(original_references),

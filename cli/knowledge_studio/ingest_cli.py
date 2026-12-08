@@ -28,6 +28,9 @@ from knowledge_studio.instance_cli import _instance_root
 console = Console()
 
 
+_PLAIN_TEXT_SUFFIXES = frozenset({".md", ".txt", ".csv"})
+
+
 def _extractor_env_for(capability: str) -> str:
     return {"watch": "OKS_WATCH_PYTHON", "document": "OKS_DOCUMENT_PYTHON",
             "pdf": "OKS_MINERU_PYTHON", "formula": "OKS_FORMULA_PYTHON"}.get(capability, "")
@@ -113,14 +116,29 @@ def ingest_prepare_cmd(
     if json_output:
         _emit_json(result)
         return
+    notes = []
+    if result.get("sensitive_content_redacted"):
+        notes.append(
+            f"  [bold yellow]![/bold yellow] 已自动脱敏 {result['redaction_count']} 处疑似密钥/凭证（原始文件未修改）"
+        )
+    if result.get("archived_assets_count"):
+        notes.append(
+            f"  [green]+[/green] 已归档 {result['archived_assets_count']} 个本地图片到 artifacts/assets/"
+        )
+    if result.get("missing_assets"):
+        notes.append(
+            f"  [yellow]![/yellow] {len(result['missing_assets'])} 个本地图片未找到（状态已标记为 partial）"
+        )
+    notes_block = ("\n" + "\n".join(notes)) if notes else ""
     console.print(Panel.fit(
         f"[bold]Source:[/bold] {source}\n"
         f"[bold]Modality:[/bold] {result['modality']}\n"
         f"[bold]Manifest dir:[/bold] {result['manifest_dir']}\n\n"
         + "\n".join(f"  [green]+[/green] {item}" for item in result["files_generated"])
+        + notes_block
         + f"\n\n[bold cyan]{result['next_step']}[/bold cyan]",
         title="Ingest Prepared",
-        border_style="green" if result.get("text_ready") else "yellow",
+        border_style="green" if (result.get("text_ready") and result.get("status") == "complete") else "yellow",
     ))
 
 
@@ -136,12 +154,19 @@ def ingest(
     """Acquire one source through the built-in connector; no Wiki promotion occurs here."""
     if mode not in {"quick", "forensic"}:
         raise typer.BadParameter("--mode must be quick or forensic")
-    from oks_connector.route import extractor_capability, route_plan
+    from oks_connector.route import extractor_capability, is_url, route_plan
 
     try:
         # ── pre-flight: check capability before running the connector ──
         needed = extractor_capability(route_plan(source)["extractor"])
-        if needed and not _capability_already_installed(needed):
+        installed = _capability_already_installed(needed) if needed else True
+        plain_text_fallback = (
+            needed == "document"
+            and not installed
+            and not is_url(source)
+            and Path(source.split("?", 1)[0]).suffix.lower() in _PLAIN_TEXT_SUFFIXES
+        )
+        if needed and not installed and not plain_text_fallback:
             env = _extractor_env_for(needed)
             console.print(Panel.fit(
                 f"[bold yellow]{t('capability_missing', name=needed)}[/bold yellow]\n\n"
@@ -150,6 +175,11 @@ def ingest(
                 border_style="yellow",
             ))
             raise typer.Exit(2)
+        if plain_text_fallback:
+            print(
+                "未安装可选 document (MarkItDown) 能力，使用内置零依赖纯文本直读。",
+                file=sys.stderr,
+            )
 
         # ── formula-secondary requires both pdf and formula capabilities ──
         if formula_secondary:

@@ -20,13 +20,10 @@ from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.table import Table
-from rich.panel import Panel
 
 from knowledge_studio import store
 from knowledge_studio.hooks_cli import app as hook_app
 from knowledge_studio.i18n import t
-from knowledge_studio.metrics_html import _generate_metrics_html
 from knowledge_studio.raw_commit import CommitError as _CommitError
 from knowledge_studio.raw_commit import raw_commit as _raw_commit
 from knowledge_studio.recall import (
@@ -36,7 +33,6 @@ from knowledge_studio.recall import (
     recall_episodic,
     recall_knowledge,
 )
-from knowledge_studio.workbuddy import inspect_workbuddy_adapter
 from knowledge_studio.skills_cli import app as skills_app
 from knowledge_studio.handoff_cli import app as handoff_app
 from knowledge_studio.feedback_cli import app as feedback_app
@@ -117,29 +113,31 @@ security_app = typer.Typer(help="Credential redaction for provider raw output.")
 
 
 from .daily_cli import app as capture_app
-app.add_typer(capture_app, name="capture")
-app.add_typer(wiki_cli.wiki_app, name="wiki")
-app.add_typer(skills_app, name="skills")
-app.add_typer(drafts_cli.drafts_app, name="drafts")
-app.add_typer(config_cli.config_app, name="config")
-app.add_typer(hook_app, name="hook")
-app.add_typer(mail_cli.app, name="mail")
-app.add_typer(handoff_app, name="handoff")
-app.add_typer(feedback_app, name="feedback")
-app.add_typer(tasks_app, name="task")
-app.add_typer(mail_cli.registry_app, name="registry")
-app.add_typer(eval_cli.eval_app, name="eval")
-app.add_typer(sources_cli.sources_app, name="sources")
-app.add_typer(instance_cli.onboarding_app, name="onboarding")
-app.add_typer(trace_cli.trace_app, name="trace")
-app.add_typer(workbuddy_app, name="workbuddy")
-app.add_typer(fs_cli.fs_app, name="fs")
+# Register help panels in user-facing order: Core Loop -> Maintenance & Quality -> Collaboration & Advanced.
+app.add_typer(wiki_cli.wiki_app, name="wiki", rich_help_panel="Core Loop")
+app.add_typer(drafts_cli.drafts_app, name="drafts", rich_help_panel="Core Loop")
+app.add_typer(fs_cli.fs_app, name="fs", rich_help_panel="Core Loop")
+app.add_typer(ingest_cli.ingest_app, name="ingest", rich_help_panel="Core Loop")
 
-app.add_typer(capability_cli.capability_app, name="capability")
-app.add_typer(schema_app, name="schema")
-app.add_typer(security_app, name="security")
-app.add_typer(ingest_cli.ingest_app, name="ingest")
-app.add_typer(instance_cli.team_app, name="team")
+app.add_typer(config_cli.config_app, name="config", rich_help_panel="Maintenance & Quality")
+app.add_typer(hook_app, name="hook", rich_help_panel="Maintenance & Quality")
+app.add_typer(eval_cli.eval_app, name="eval", rich_help_panel="Maintenance & Quality")
+
+app.add_typer(capture_app, name="capture", rich_help_panel="Collaboration & Advanced")
+app.add_typer(skills_app, name="skills", rich_help_panel="Collaboration & Advanced")
+app.add_typer(mail_cli.app, name="mail", rich_help_panel="Collaboration & Advanced")
+app.add_typer(handoff_app, name="handoff", rich_help_panel="Collaboration & Advanced")
+app.add_typer(feedback_app, name="feedback", rich_help_panel="Collaboration & Advanced")
+app.add_typer(tasks_app, name="task", rich_help_panel="Collaboration & Advanced")
+app.add_typer(mail_cli.registry_app, name="registry", rich_help_panel="Collaboration & Advanced")
+app.add_typer(sources_cli.sources_app, name="sources", rich_help_panel="Collaboration & Advanced")
+app.add_typer(instance_cli.onboarding_app, name="onboarding", rich_help_panel="Collaboration & Advanced")
+app.add_typer(trace_cli.trace_app, name="trace", rich_help_panel="Collaboration & Advanced")
+app.add_typer(workbuddy_app, name="workbuddy", rich_help_panel="Collaboration & Advanced")
+app.add_typer(capability_cli.capability_app, name="capability", rich_help_panel="Collaboration & Advanced")
+app.add_typer(schema_app, name="schema", rich_help_panel="Collaboration & Advanced")
+app.add_typer(security_app, name="security", rich_help_panel="Collaboration & Advanced")
+app.add_typer(instance_cli.team_app, name="team", rich_help_panel="Collaboration & Advanced")
 
 @schema_app.command("show")
 def schema_show_cmd(
@@ -209,51 +207,9 @@ def security_sanitize_cmd(
     })
 
 
-@app.command(name="raw-commit")
-def raw_commit_cmd(
-    manifest_dir: Path = typer.Argument(
-        ...,
-        exists=True,
-        file_okay=False,
-        dir_okay=True,
-        readable=True,
-        help="Agent-submitted manifest directory containing source-envelope.json, evidence-manifest.json, and artifacts/.",
-    ),
-    output: Optional[Path] = typer.Option(
-        None,
-        "--output",
-        "-o",
-        help="Destination directory for the assembled Raw Bundle.",
-    ),
-    overwrite: bool = typer.Option(
-        False,
-        "--overwrite",
-        help="Replace an existing Raw Bundle destination.",
-    ),
-):
-    """Validate an Agent manifest and assemble a Raw Bundle v0.2."""
-    try:
-        result = _raw_commit(
-            manifest_dir,
-            output=output,
-            overwrite=overwrite,
-        )
-    except _CommitError as exc:
-        error: dict[str, object] = {
-            "code": exc.code,
-            "message": exc.message,
-        }
-        if exc.details:
-            error["details"] = exc.details
-        _emit_json({"status": "rejected", "error": error})
-        raise typer.Exit(1)
-
-    _emit_json(result)
-
-
 # ── Recall ───────────────────────────────────────────────────────
 
-@app.command(name="recall")
+@app.command(name="recall", rich_help_panel="Core Loop")
 def recall_cmd(
     query: str = typer.Argument(help="Search query"),
     topic_id: Optional[int] = typer.Option(None, "--topic-id", help="Filter by topic ID"),
@@ -304,20 +260,11 @@ def recall_cmd(
             type_filter=type_filter,
             knowledge_only=knowledge_only,
             search_backend=search_backend,
+            min_score=floor_override,
         )
     except ValueError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(2)
-
-    if floor_override is not None:
-        result["episodic"] = [
-            h for h in result.get("episodic", [])
-            if float(h.get("relevance", h.get("rel", 0))) >= floor_override
-        ]
-        result["knowledge"] = [
-            h for h in result.get("knowledge", [])
-            if float(h.get("relevance", h.get("rel", 0))) >= floor_override
-        ]
 
     if output_format == "json":
         if compact:
@@ -328,6 +275,7 @@ def recall_cmd(
         return
 
     if result["episodic"]:
+        from rich.panel import Panel
         console.print("\n[bold blue]Episodic Memory (raw/ + profiles/)[/bold blue]")
         for item in result["episodic"]:
             console.print(Panel(
@@ -338,6 +286,7 @@ def recall_cmd(
             ))
 
     if result["knowledge"]:
+        from rich.panel import Panel
         console.print("\n[bold green]Semantic Memory (wiki/)[/bold green]")
         for item in result["knowledge"]:
             preview = item.get("body_preview", "")[:200]
@@ -363,26 +312,40 @@ def recall_cmd(
         for candidate in task_context.get("candidates", []):
             console.print(candidate["title"] + ": " + candidate["summary"], markup=False)
     for item in result.get('team_knowledge', []):
+        from rich.panel import Panel
         console.print(Panel(item['body'], title=item['title'], subtitle=item['url'], expand=False))
     if not result["episodic"] and not result["knowledge"] and not result.get('team_knowledge'):
-        console.print("[dim]No results from either path.[/dim]")
-
-
-@app.command('layout-migrate')
-def layout_migrate():
-    """Unify legacy goal/discuss/skill buckets with a resumable local audit."""
-    from .layout import migrate
-    try:
-        _emit_json(migrate(_instance_root(None)))
-    except (OSError, ValueError) as exc:
-        raise typer.BadParameter(str(exc))
+        diag = result.get("diagnostics", {})
+        if diag.get("abstained") and diag.get("min_score") is not None:
+            console.print(f"[dim]Abstained: all candidates scored below min_score ({diag['min_score']}).[/dim]")
+        else:
+            console.print("[dim]No results from either path.[/dim]")
+    summary = result.get("diagnostics", {}).get("score_summary")
+    if explain and isinstance(summary, dict):
+        parts = [
+            f"Explain: backend={summary.get('backend')} ({summary.get('score_scale')})",
+            f"top_score={summary.get('top_score')}",
+            f"min_score={summary.get('min_score')}",
+            f"kept={summary.get('kept_count')}/{summary.get('candidate_count')}",
+        ]
+        if summary.get("max_dropped_score") is not None:
+            parts.append(f"max_dropped={summary['max_dropped_score']}")
+        if result.get("diagnostics", {}).get("abstained"):
+            parts.append("abstained=true")
+        console.print(" | ".join(parts), markup=False)
+        if summary.get("score_scale") == "bm25_unbounded" and summary.get("min_score") == 0:
+            console.print(
+                "Tip: FTS5 BM25 scores scale with KB size; calibrate --floor / recall.min_score "
+                "via 'oks eval recall --min-score' (typically 8-14).",
+                markup=False,
+            )
 
 
 # ── Root aliases ─────────────────────────────────────────────────
 
 # `use` is also a root command (see wiki_cli). Re-register it at its original
 # position so the root `--help` command list keeps the same order.
-app.command("use")(wiki_cli.wiki_use)
+app.command("use", rich_help_panel="Maintenance & Quality")(wiki_cli.wiki_use)
 
 
 # ── WorkBuddy ─────────────────────────────────────────────────────
@@ -405,11 +368,15 @@ def workbuddy_doctor(
     if output_format not in {"text", "json"}:
         console.print("[red]--format must be text or json[/red]")
         raise typer.Exit(2)
+    from knowledge_studio.workbuddy import inspect_workbuddy_adapter
+
     root = kb_root.expanduser().resolve() if kb_root is not None else store.repo_root()
     result = inspect_workbuddy_adapter(root)
     if output_format == "json":
         _emit_json(result)
     else:
+        from rich.table import Table
+
         table = Table(show_header=True, header_style="bold yellow")
         table.add_column("Check")
         table.add_column("State")
@@ -429,9 +396,11 @@ def workbuddy_doctor(
 
 # ── Maintenance ──────────────────────────────────────────────────
 
-@app.command()
+@app.command(rich_help_panel="Core Loop")
 def status():
     """Show knowledge base overview."""
+    from rich.panel import Panel
+
     digest = store.wiki_digest()
     drafts = store.list_drafts()
     root = store.repo_root()
@@ -468,7 +437,7 @@ def status():
     ))
 
 
-@app.command()
+@app.command(rich_help_panel="Maintenance & Quality")
 def decay():
     """Apply decay — drop wiki pages below threshold score."""
     dropped = store.apply_decay()
@@ -480,7 +449,7 @@ def decay():
         console.print("[green]No pages dropped.[/green]")
 
 
-@app.command()
+@app.command(rich_help_panel="Maintenance & Quality")
 def lint():
     """Run health check on the knowledge base."""
     from knowledge_studio.health import run_health_check
@@ -505,12 +474,14 @@ def lint():
                   f"Active coverage: {s['coverage_pct']:.0f}%[/dim]")
 
 
-@app.command()
+@app.command(rich_help_panel="Maintenance & Quality")
 def metrics(
     html: bool = typer.Option(False, "--html", help="生成 HTML 使用记录并打开"),
 ):
     """Show 4-dimension knowledge metrics, or --html for usage report."""
     if html:
+        from knowledge_studio.metrics_html import _generate_metrics_html
+
         root = _instance_root(None)
         html_str = _generate_metrics_html(root)
         out_path = root / ".oks" / "metrics.html"
@@ -520,6 +491,7 @@ def metrics(
         import subprocess
         subprocess.run(["open", str(out_path)], check=False)
         return
+    from rich.panel import Panel
     from knowledge_studio.metrics import get_knowledge_report
     report = get_knowledge_report()
 
@@ -545,7 +517,7 @@ def metrics(
     ))
 
 
-@app.command()
+@app.command(rich_help_panel="Maintenance & Quality")
 def distill(
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview without writing"),
 ):
@@ -576,6 +548,58 @@ def distill(
         console.print(f"[green]Generated {result['drafts']} draft proposal(s) in drafts/.[/green]")
     else:
         console.print("[dim]No new draft proposals generated.[/dim]")
+
+
+@app.command(name="raw-commit", rich_help_panel="Collaboration & Advanced")
+def raw_commit_cmd(
+    manifest_dir: Path = typer.Argument(
+        ...,
+        exists=True,
+        file_okay=False,
+        dir_okay=True,
+        readable=True,
+        help="Agent-submitted manifest directory containing source-envelope.json, evidence-manifest.json, and artifacts/.",
+    ),
+    output: Optional[Path] = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Destination directory for the assembled Raw Bundle.",
+    ),
+    overwrite: bool = typer.Option(
+        False,
+        "--overwrite",
+        help="Replace an existing Raw Bundle destination.",
+    ),
+):
+    """Validate an Agent manifest and assemble a Raw Bundle v0.2."""
+    try:
+        result = _raw_commit(
+            manifest_dir,
+            output=output,
+            overwrite=overwrite,
+        )
+    except _CommitError as exc:
+        error: dict[str, object] = {
+            "code": exc.code,
+            "message": exc.message,
+        }
+        if exc.details:
+            error["details"] = exc.details
+        _emit_json({"status": "rejected", "error": error})
+        raise typer.Exit(1)
+
+    _emit_json(result)
+
+
+@app.command('layout-migrate', rich_help_panel="Collaboration & Advanced")
+def layout_migrate():
+    """Unify legacy goal/discuss/skill buckets with a resumable local audit."""
+    from .layout import migrate
+    try:
+        _emit_json(migrate(_instance_root(None)))
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc))
 
 
 # ── Instance scaffolding ─────────────────────────────────────────

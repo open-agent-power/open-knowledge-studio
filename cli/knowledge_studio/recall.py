@@ -286,7 +286,7 @@ def load_recall_params(root=None):
 
     params = {
         "recall_floor": 0.7, "recall_topn": 3, "recall_minlen": 6,
-        "recall_cooldown": 10,
+        "recall_cooldown": 10, "recall_min_score": 0.0,
         "posttool_mode": "signal", "posttool_signal_rel_floor": 2.5,
         "conflict_window": 300, "search_backend": "fts5", "mail_topn": 3,
         # v0.6.3: embedding fallback — fts5 召回空/明显不足时切 embedding 补充
@@ -311,6 +311,7 @@ def load_recall_params(root=None):
             params["recall_topn"] = int(rc.get("topn", params["recall_topn"]))
             params["recall_minlen"] = int(rc.get("minlen", params["recall_minlen"]))
             params["recall_cooldown"] = int(rc.get("cooldown", params["recall_cooldown"]))
+            params["recall_min_score"] = float(rc.get("min_score", params["recall_min_score"]))
             params["posttool_mode"] = str(pc.get("mode", params["posttool_mode"]))
             params["posttool_signal_rel_floor"] = float(pc.get("signal_rel_floor", params["posttool_signal_rel_floor"]))
             params["conflict_window"] = int(cc.get("window", params["conflict_window"]))
@@ -431,6 +432,94 @@ def describe_goal_selection(
     }
 
 
+def _resolve_min_score(min_score: float | None, params: dict | None = None) -> float:
+    raw = (params or {}).get("recall_min_score", 0.0) if min_score is None else min_score
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+        raise ValueError("min_score must be a non-negative finite number")
+    value = float(raw)
+    if value < 0:
+        raise ValueError("min_score must be a non-negative finite number")
+    return value
+
+
+_BACKEND_SCORE_SCALES = {
+    "fts5": "bm25_unbounded",
+    "native": "native_heuristic",
+    "legacy": "native_heuristic",
+    "fusion": "normalized_0_1",
+    "embedding": "cosine_similarity",
+}
+
+
+def _score_scale_for_backend(backend_name: str) -> str:
+    return _BACKEND_SCORE_SCALES.get(str(backend_name or "").strip().lower(), "backend_defined")
+
+
+def _record_score_summary(
+    diagnostics: dict[str, Any] | None,
+    *,
+    backend_name: str,
+    pre_filter_hits: list[dict[str, Any]],
+    kept_hits: list[dict[str, Any]],
+    effective_min_score: float,
+    explain: bool,
+) -> None:
+    if diagnostics is None or (not explain and effective_min_score <= 0):
+        return
+    kept_ids = {id(item) for item in kept_hits}
+    pre_scores = [
+        float(item["relevance"])
+        for item in pre_filter_hits
+        if isinstance(item.get("relevance"), (int, float)) and not isinstance(item.get("relevance"), bool)
+    ]
+    kept_scores = [
+        float(item["relevance"])
+        for item in kept_hits
+        if isinstance(item.get("relevance"), (int, float)) and not isinstance(item.get("relevance"), bool)
+    ]
+    dropped_scores = [
+        float(item["relevance"])
+        for item in pre_filter_hits
+        if id(item) not in kept_ids
+        and isinstance(item.get("relevance"), (int, float))
+        and not isinstance(item.get("relevance"), bool)
+    ]
+    diagnostics["score_summary"] = {
+        "backend": backend_name,
+        "score_scale": _score_scale_for_backend(backend_name),
+        "min_score": round(effective_min_score, 4),
+        "candidate_count": len(pre_filter_hits),
+        "kept_count": len(kept_hits),
+        "top_score": round(max(pre_scores), 4) if pre_scores else None,
+        "min_kept_score": round(min(kept_scores), 4) if kept_scores else None,
+        "max_dropped_score": round(max(dropped_scores), 4) if dropped_scores else None,
+    }
+
+
+def _filter_hits_by_min_score(
+    hits: list[dict[str, Any]],
+    threshold: float,
+    *,
+    score_keys: tuple[str, ...] = ("relevance",),
+) -> tuple[list[dict[str, Any]], int]:
+    if threshold <= 0:
+        return hits, 0
+    kept: list[dict[str, Any]] = []
+    for item in hits:
+        val: float | None = None
+        for key in score_keys:
+            candidate = item.get(key)
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                val = float(candidate)
+                break
+        if val is None or val >= threshold:
+            kept.append(item)
+    for rank, item in enumerate(kept, start=1):
+        if "rank" in item:
+            item["rank"] = rank
+    return kept, len(hits) - len(kept)
+
+
 def recall(
     query: str = "",
     topic_id: int | None = None,
@@ -451,6 +540,7 @@ def recall(
     feedback_project: str | None = None,
     workspace: Path | None = None,
     use_task: bool = True,
+    min_score: float | None = None,
 ) -> dict[str, Any]:
     """Two-path recall: episodic (raw/ + profiles/) + knowledge (wiki/).
 
@@ -492,6 +582,7 @@ def recall(
     diagnostics = {"task": task}
     goal_context = _resolve_goal_context(goal, goal_boost=goal_boost)
     params = load_recall_params()
+    effective_min_score = _resolve_min_score(min_score, params)
     # v0.6.0: CLI 未显式传 search_backend 时读 settings/recall.yaml
     if not search_backend:
         search_backend = params.get("search_backend", "fts5")
@@ -501,11 +592,24 @@ def recall(
     episodic_done = perf_counter()
     knowledge = _recall_knowledge_via_backend(query=query, topic_id=topic_id, limit=limit, scope=scope,
         goal_context=goal_context, explain=explain, type_filter=type_filter,
-        search_backend=search_backend, diagnostics=diagnostics, params=params)
+        search_backend=search_backend, diagnostics=diagnostics, params=params, min_score=min_score)
     knowledge_done = perf_counter()
     from . import linked_sources
     team_hits, team_warnings = linked_sources.search(repo_root(), query, limit=limit, scope=scope, type_filter=type_filter)
     team_done = perf_counter()
+    if effective_min_score > 0:
+        episodic, episodic_dropped = _filter_hits_by_min_score(
+            episodic, effective_min_score, score_keys=("relevance", "rel")
+        )
+        team_hits, team_dropped = _filter_hits_by_min_score(
+            team_hits, effective_min_score, score_keys=("relevance", "score")
+        )
+        diagnostics["min_score"] = effective_min_score
+        if episodic_dropped:
+            diagnostics.setdefault("filtered", {})["episodic_below_min_score"] = episodic_dropped
+        if team_dropped:
+            diagnostics.setdefault("filtered", {})["team_below_min_score"] = team_dropped
+        diagnostics["abstained"] = not (knowledge or episodic or team_hits)
     if team_warnings:
         diagnostics['team_warnings'] = team_warnings
     result = {
@@ -773,6 +877,7 @@ def recall_knowledge(
     params: dict | None = None,
     goal_context: dict | None = None,
     backend: Any | None = None,
+    min_score: float | None = None,
 ) -> list[dict[str, Any]]:
     """Find wiki pages relevant to the query via 6+1-factor scoring.
 
@@ -809,6 +914,7 @@ def recall_knowledge(
         candidate_pages=candidate_pages,
         params=params,
         backend=backend,
+        min_score=min_score,
     )
 
 
@@ -828,6 +934,7 @@ def _recall_knowledge_via_backend(
     candidate_pages: list[dict] | None = None,
     params: dict | None = None,
     backend: Any | None = None,
+    min_score: float | None = None,
 ) -> list[dict[str, Any]]:
     """Dispatch knowledge recall — Triple-Layer Recall 召回层 (CONSTITUTION A8).
 
@@ -848,6 +955,7 @@ def _recall_knowledge_via_backend(
     if diagnostics is None:
         diagnostics = {}
     params = load_recall_params() if params is None else params
+    effective_min_score = _resolve_min_score(min_score, params)
     diagnostics.update(strategy=strategy, filtered={})
     search_backend = search_backend or params.get("search_backend", "fts5")
     if search_backend.lower() in ("native", "legacy"):
@@ -866,9 +974,11 @@ def _recall_knowledge_via_backend(
             diagnostics=diagnostics,
             candidate_pages=candidate_pages,
             params=params,
+            min_score=min_score,
         )
 
     from .search import get_backend
+    from . import store
     from .store import repo_root
 
     owns_backend = backend is None
@@ -883,11 +993,57 @@ def _recall_knowledge_via_backend(
         backend_kwargs["goal"] = requested
     if type_filter:
         backend_kwargs["type_filter"] = type_filter
-    candidate_pages = list_wiki_pages() if candidate_pages is None else candidate_pages
-    pages = {p.get("slug"): p for p in candidate_pages}
+
     from .memory_policy import admission
     validity_mode = params.get('memory_validity', 'shadow')
-    validity, diagnostics['memory_validity'] = admission(list(pages.values()), validity_mode)
+    lazy_pages = (
+        candidate_pages is None
+        and search_backend.lower() == "fts5"
+        and not strategy.startswith("capability")
+    )
+    if lazy_pages:
+        wd = store.wiki_dir()
+        slug_paths = (
+            {f.stem: f for f in wd.rglob("*.md") if f.name != "INDEX.md"}
+            if wd.exists()
+            else {}
+        )
+        access_counts = store._load_access_counts() if slug_paths else {}
+        pages: dict[str, dict[str, Any]] = {}
+        validity: dict[str, dict[str, Any]] = {}
+        # Validate validity_mode upfront even before loading any hit pages.
+        _, empty_report = admission([], validity_mode)
+    else:
+        candidate_pages = list_wiki_pages() if candidate_pages is None else candidate_pages
+        pages = {p.get("slug"): p for p in candidate_pages}
+        validity, diagnostics['memory_validity'] = admission(list(pages.values()), validity_mode)
+        slug_paths = {}
+        access_counts = {}
+
+    def _get_page(slug: str) -> dict[str, Any] | None:
+        if slug in pages:
+            return pages[slug]
+        if not lazy_pages:
+            return None
+        path = slug_paths.get(slug)
+        if path is None:
+            return None
+        meta = store.parse_wiki_file(path)
+        if not meta:
+            return None
+        ac = access_counts.get(slug, 0)
+        meta["access_count"] = ac
+        score = store.compute_score(meta, ac)
+        meta["score"] = score
+        meta["tier"] = store.compute_tier(score)
+        meta["quality_score"] = store.compute_quality(meta)
+        if "status" not in meta:
+            meta["status"] = "active"
+        pages[slug] = meta
+        page_validity, _ = admission([meta], validity_mode)
+        validity.update(page_validity)
+        return meta
+
     warned_missing: set[str] = set()
     scope_areas = {s.strip().lower() for s in (scope or "").split(",") if s.strip()}
     type_lower = type_filter.strip().lower() if type_filter else ""
@@ -897,7 +1053,7 @@ def _recall_knowledge_via_backend(
         return False
 
     def _eligible_hit(hit: Any) -> bool:
-        page = pages.get(hit.slug)
+        page = _get_page(hit.slug)
         if not page:
             if hit.slug not in warned_missing:
                 _logger.warning(
@@ -938,7 +1094,8 @@ def _recall_knowledge_via_backend(
                              'topic_id': topic_id, 'goal_context': goal_context,
                              'candidate_pages': candidate_pages, 'params': params}
         fetch_limit = limit
-        maximum = max(limit, len(pages))
+        total_pages = len(slug_paths) if lazy_pages else len(pages)
+        maximum = max(limit, total_pages)
         while True:
             candidates = selected_backend.search(
                 query, limit=fetch_limit, scope=scope, **search_kwargs
@@ -951,13 +1108,20 @@ def _recall_knowledge_via_backend(
                 return list(admitted.values())[:limit]
             fetch_limit = min(fetch_limit * 2, maximum)
 
-    # Corpus policy counts are distinct from query matches returned by the index.
-    from types import SimpleNamespace
-    for slug in pages:
-        _eligible_hit(SimpleNamespace(slug=slug, backend=search_backend))
-    diagnostics["corpus_excluded"] = {reason: len(slugs) for reason, slugs in diagnostics["filtered"].items()}
-    diagnostics["filtered"] = {}
-    hits = _search_admitted(backend)
+    if lazy_pages:
+        diagnostics["corpus_excluded"] = {}
+        hits = _search_admitted(backend)
+        _, diagnostics["memory_validity"] = (
+            admission(list(pages.values()), validity_mode) if pages else ({}, empty_report)
+        )
+    else:
+        # Corpus policy counts are distinct from query matches returned by the index.
+        from types import SimpleNamespace
+        for slug in pages:
+            _eligible_hit(SimpleNamespace(slug=slug, backend=search_backend))
+        diagnostics["corpus_excluded"] = {reason: len(slugs) for reason, slugs in diagnostics["filtered"].items()}
+        diagnostics["filtered"] = {}
+        hits = _search_admitted(backend)
 
     # v0.6.3: embedding fallback — fts5/native 召回空或明显不足时，
     # 且 embedding_fallback 开启 + embedding connector 可用，切语义召回补充。
@@ -984,19 +1148,37 @@ def _recall_knowledge_via_backend(
     if owns_backend and hasattr(backend, "close"):
         backend.close()
 
-    # v0.6.0: goal boost 在注入层——fts5 召回 top-N 后，goal 命中的 slug
-    # 往前排（不改召回分数，只改注入顺序）。这是 oks 灵魂与召回精度分层
-    # 的实践：召回用 fts5（96% 精度），注入时 goal/review 等灵魂 boost。
+    # v0.6.0: goal boost 在注入层——fts5 召回 top-N 后，goal 命中的页
+    # 往前排（不改召回分数，只改注入顺序）。匹配 goal slug、domains 或 keywords。
     if goal_context.get("mode") != "none":
         goal_slugs = {g.get("slug") for g in goal_context.get("goals", [])}
-        if goal_slugs:
-            hits.sort(key=lambda h: (h.slug not in goal_slugs, -h.score))
+        goal_domains = goal_context.get("domains", set())
+        goal_keywords = goal_context.get("keywords", set())
+
+        def _hit_matches_goal(hit: Any) -> bool:
+            if hit.slug in goal_slugs:
+                return True
+            page = _get_page(hit.slug)
+            if not page:
+                return False
+            page_area = str(page.get("area", "")).lower().strip()
+            if goal_domains and page_area in goal_domains:
+                return True
+            if goal_keywords:
+                raw_tags = page.get("tags", "")
+                tag_str = " ".join(str(t) for t in raw_tags) if isinstance(raw_tags, list) else str(raw_tags or "")
+                searchable = f"{page.get('title', '')} {tag_str} {page.get('body', '')}".lower()
+                if any(kw in searchable for kw in goal_keywords):
+                    return True
+            return False
+
+        hits.sort(key=lambda h: (not _hit_matches_goal(h), -h.score))
 
     # 补全 recall-hit/v1 字段：backend 返回 SearchHit（slug/title/score），
     # 其余字段从 wiki 页详情查补，保证 /query skill 和 eval 不受影响。
     results: list[dict[str, Any]] = []
     for h in hits:
-        p = pages.get(h.slug)
+        p = _get_page(h.slug)
         if not p or not p.get("file_path"):
             _logger.warning(
                 "recall backend skipped hit without a current wiki page: "
@@ -1017,6 +1199,10 @@ def _recall_knowledge_via_backend(
             )
             continue
         review = p.get("review") or {}
+        raw_score = float(h.score)
+        small_corpus_floor = h.backend == "fts5" and raw_score < 1e-3
+        # Preserve relative hit ordering when SQLite FTS5 clamps IDF to 1e-6 on tiny corpora.
+        effective_rel = round(0.1 + max(0.0, raw_score) * 10_000.0, 6) if small_corpus_floor else raw_score
         entry: dict[str, Any] = {
             "schema_version": RECALL_HIT_SCHEMA,
             "channel": "knowledge",
@@ -1029,7 +1215,7 @@ def _recall_knowledge_via_backend(
             "status": p.get("status", "active"),
             "archived": is_wiki_page_archived(p),
             "score": round(float(p.get("score", 0) or 0), 3),
-            "relevance": float(h.score),
+            "relevance": effective_rel,
             "confidence": p.get("confidence", 0.8),
             "body_preview": _make_preview(
                 p.get("body", ""),
@@ -1045,13 +1231,14 @@ def _recall_knowledge_via_backend(
             "relationship": p.get("relationship", ""),
             "backend": h.backend,
             "score_components": {
-                "retrieval_score": float(h.score),
-                "fts5_score": float(h.score),
+                "retrieval_score": raw_score,
+                "fts5_score": raw_score,
                 "backend": h.backend,
                 # v0.6.0: oks 灵魂在注入层——type_boost + review_bonus +
                 # generic_demotion（CV from native 6+1 的灵魂因子）。
                 # 不改 fts5 召回顺序，只作为注入层 boost 标注，供 /query + eval 可见。
                 "injection_boost": round(_injection_boost(p, h), 3),
+                **({"small_corpus_floor": True} if small_corpus_floor else {}),
                 **({"node": h.extra.get("best_node")} if h.extra.get("best_node") else {}),
             },
         }
@@ -1063,6 +1250,22 @@ def _recall_knowledge_via_backend(
             entry["body_preview"] = str(p.get("skill_description") or "")
             entry["load_command"] = f"oks skills load {p['skill_id']} --version {p['skill_version']}"
         results.append(entry)
+    pre_filter = list(results)
+    if effective_min_score > 0:
+        results, dropped_below = _filter_hits_by_min_score(results, effective_min_score)
+        diagnostics["min_score"] = effective_min_score
+        if dropped_below:
+            diagnostics.setdefault("filtered", {})["below_min_score"] = dropped_below
+        diagnostics["abstained"] = len(results) == 0
+    actual_backend = (diagnostics.get("actual_backends") or [search_backend or "fts5"])[0]
+    _record_score_summary(
+        diagnostics,
+        backend_name=actual_backend,
+        pre_filter_hits=pre_filter,
+        kept_hits=results,
+        effective_min_score=effective_min_score,
+        explain=explain,
+    )
     return _apply_budget(results, params)
 
 
@@ -1078,9 +1281,11 @@ def _recall_knowledge_with_context(
     candidate_pages: list[dict] | None = None,
     diagnostics: dict | None = None,
     params: dict | None = None,
+    min_score: float | None = None,
 ) -> list[dict[str, Any]]:
     all_pages = list_wiki_pages() if candidate_pages is None else candidate_pages
     params = load_recall_params() if params is None else params
+    effective_min_score = _resolve_min_score(min_score, params)
     from .memory_policy import admission
     validity_mode = params.get('memory_validity', 'shadow')
     validity, report = admission(all_pages, validity_mode)
@@ -1089,6 +1294,9 @@ def _recall_knowledge_with_context(
     if validity_mode == 'enforce':
         all_pages = [p for p in all_pages if validity[p['slug']]['eligible']]
     if not all_pages:
+        if effective_min_score > 0 and diagnostics is not None:
+            diagnostics["min_score"] = effective_min_score
+            diagnostics["abstained"] = True
         return []
 
     scope_areas = {s.strip().lower() for s in scope.split(",") if s.strip()} if scope else set()
@@ -1177,6 +1385,25 @@ def _recall_knowledge_with_context(
             entry["reasons"] = components["reasons"]
             entry["goal_matches"] = components["goal_matches"]
         results.append(entry)
+
+    pre_filter = list(results)
+    if effective_min_score > 0:
+        results, dropped_below = _filter_hits_by_min_score(results, effective_min_score)
+        if diagnostics is not None:
+            diagnostics["min_score"] = effective_min_score
+            if dropped_below:
+                filtered = diagnostics.setdefault("filtered", {})
+                if isinstance(filtered, dict):
+                    filtered["below_min_score"] = dropped_below
+            diagnostics["abstained"] = len(results) == 0
+    _record_score_summary(
+        diagnostics,
+        backend_name="native",
+        pre_filter_hits=pre_filter,
+        kept_hits=results,
+        effective_min_score=effective_min_score,
+        explain=explain,
+    )
 
     return _apply_budget(results, params)
 

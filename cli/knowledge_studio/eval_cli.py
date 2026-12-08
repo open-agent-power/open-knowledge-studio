@@ -77,12 +77,13 @@ def eval_recall(
     limit: int = typer.Option(5, "--limit", "-n", min=5, help="Retrieved items per case (>=5 keeps recall@5 meaningful)"),
     search_backend: Optional[str] = typer.Option(None, "--search-backend", help="Override recall.yaml (fts5/native/fusion) for ablation"),
     split: Optional[str] = typer.Option(None, "--split", help="v2 dataset split: train, validation or test; required for mixed datasets"),
+    min_score: Optional[float] = typer.Option(None, "--min-score", help="Minimum relevance threshold; weaker hits are omitted (abstention)"),
 ):
     """Run a read-only Wiki recall evaluation; v2 adds fixture-label audits."""
     from knowledge_studio.evaluation import run_evaluation
 
     try:
-        result = run_evaluation(dataset, output, limit=limit, search_backend=search_backend, split=split)
+        result = run_evaluation(dataset, output, limit=limit, search_backend=search_backend, split=split, min_score=min_score)
     except (OSError, ValueError, RuntimeError) as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)

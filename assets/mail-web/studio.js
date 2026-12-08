@@ -7,6 +7,8 @@ import { createDiscussionView } from "./studio/discussion.js";
 import { createGoalsView } from "./studio/goals.js";
 import { createLearningView } from "./studio/learning.js";
 import { createSettingsView } from "./studio/settings.js";
+import { createQuickSearch } from "./studio/quick-search.js";
+import { createDatePicker } from "./studio/date-picker.js";
 /* The Studio owns navigation and file selection. Existing feature pages own
    knowledge reading, review, execution records, versions and telemetry. */
 (() => {
@@ -42,10 +44,19 @@ import { createSettingsView } from "./studio/settings.js";
     scopeFile,
     inspect,
     navigate,
+    openKnowledgeNode,
+    changeDate,
+    selectDatedRecord,
     updateRoute,
     setDiscussionMode,
   };
   const librariesView = createLibrariesView({ dom, actions, api });
+  const quickSearchView = typeof createQuickSearch === "function"
+    ? createQuickSearch({ dom, state, actions, api })
+    : null;
+  const datePickerView = typeof createDatePicker === "function"
+    ? createDatePicker({ dom, state, actions, api })
+    : null;
   $("instance").onclick = () => librariesView.open();
   const settingsView = createSettingsView({
     dom,
@@ -239,6 +250,21 @@ import { createSettingsView } from "./studio/settings.js";
     if (tab !== "learning") await loadView(true);
     else render();
   }
+  async function openKnowledgeNode(targetPath) {
+    if (!canLeave()) return;
+    if (state.tab === "learning" && state.learn === "graph" && typeof learningView.openNode === "function") {
+      state.pendingNodePath = null;
+      await learningView.openNode(targetPath);
+      return;
+    }
+    state.pendingNodePath = targetPath;
+    state.tab = "learning";
+    state.learn = "graph";
+    state.scope = "";
+    state.selected = "";
+    await selectDate();
+    render();
+  }
   async function setDiscussionMode(mode) {
     if (!canLeave() || state.discuss === mode) return;
     state.discuss = mode;
@@ -272,12 +298,15 @@ import { createSettingsView } from "./studio/settings.js";
       ? (state.tab === "goals" ? "新增目标" : "当天新增讨论文件（同一天可有多个主题）")
       : "当前只读，请使用启用本地编辑的连接";
     $("previousDay").hidden = $("nextDay").hidden = state.tab === "learning";
+    if ($("openDatePicker")) $("openDatePicker").hidden = !dated;
     document.title =
       "OKS · " +
       { discuss: "讨论", goals: "目标", learning: "学习" }[state.tab];
     if (!writable()) $("newGoal").title = "当前只读，请使用启用本地编辑的连接";
-    if (state.tab === "discuss")
+    if (state.tab === "discuss") {
       $("previousDay").hidden = $("nextDay").hidden = state.discuss !== "history";
+      if ($("openDatePicker")) $("openDatePicker").hidden = state.discuss !== "history";
+    }
     $("content").replaceChildren();
     renderOnboarding({ dom, state, actions, api });
     updateRoute();
@@ -287,12 +316,18 @@ import { createSettingsView } from "./studio/settings.js";
     }
     if (!state.view || (state.tab === "discuss" && state.discuss === "history" && !state.view.entries?.length)) {
       $("content").append(
-        el("div", "empty", state.tab === "discuss" ? "暂无讨论" : "暂无目标"),
+        el("div", "empty", state.tab === "discuss" ? "当前日期暂无讨论" : "当前日期暂无目标"),
       );
+      if (state.tab === "discuss" && state.discuss === "history")
+        void datePickerView?.renderEmptyDayOverview($("content"), "discuss");
       return;
     }
     if (state.tab === "discuss") renderDiscussion();
-    else renderGoals();
+    else {
+      renderGoals();
+      if (state.tab === "goals" && !state.view?.entries?.length)
+        void datePickerView?.renderEmptyDayOverview($("content"), "goal");
+    }
   }
   function scopeFile(path) {
     if (state.view?.files[path]?.kind === "goal") {
@@ -305,11 +340,41 @@ import { createSettingsView } from "./studio/settings.js";
   }
   async function inspect(path) {
     try {
-      const item =
-        state.view?.files[path] ||
-        (await request("/api/studio/file?" + new URLSearchParams({ path })));
-      $("fileTitle").textContent = path;
-      $("fileText").textContent = item.text;
+      let item = state.view?.files?.[path];
+      if (!item || typeof item.body_html !== "string") {
+        item = await request("/api/studio/file?" + new URLSearchParams({ path }));
+      }
+      const title = item.title || path;
+      $("fileTitle").textContent = title;
+      if ($("filePath")) $("filePath").textContent = item.path || path;
+      $("fileText").textContent = item.text || "";
+      const bodyEl = $("fileBody");
+      const toggleBtn = $("toggleFileMode");
+      if (bodyEl && typeof item.body_html === "string") {
+        bodyEl.innerHTML = item.body_html;
+        const first = bodyEl.firstElementChild;
+        if (first && /^H[1-6]$/.test(first.tagName) && first.textContent.trim() === title.trim()) {
+          first.remove();
+        }
+        let rawMode = false;
+        const syncMode = () => {
+          bodyEl.hidden = rawMode;
+          $("fileText").hidden = !rawMode;
+          if (toggleBtn) toggleBtn.textContent = rawMode ? "阅读" : "源码";
+        };
+        if (toggleBtn) {
+          toggleBtn.hidden = false;
+          toggleBtn.onclick = () => {
+            rawMode = !rawMode;
+            syncMode();
+          };
+        }
+        syncMode();
+      } else {
+        if (bodyEl) bodyEl.hidden = true;
+        if (toggleBtn) toggleBtn.hidden = true;
+        $("fileText").hidden = false;
+      }
       $("fileDialog").showModal();
     } catch (e) {
       status(e.message);
@@ -422,6 +487,20 @@ import { createSettingsView } from "./studio/settings.js";
     try {
       if (state.tab === "learning") render();
       else await loadView(true);
+    } catch (e) { status(e.message); render(); }
+  }
+  async function selectDatedRecord(date, filePath) {
+    if (!canLeave()) return;
+    state.date = date;
+    await selectDate();
+    state.selected = filePath || "";
+    if (state.tab === "goals") state.mode = "list";
+    state.view = null;
+    try {
+      await loadView(true);
+      if (filePath && state.tab === "discuss" && !state.view?.files?.[filePath]?.kind?.includes?.("goal")) {
+        await inspect(filePath);
+      }
     } catch (e) { status(e.message); render(); }
   }
   $("scope").onchange = event => { void changeDate(event.target.value); };

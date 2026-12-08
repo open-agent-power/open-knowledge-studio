@@ -21,6 +21,7 @@ export function createStudioState() {
     legacyPanelHash: null,
     viewLoading: false,
     statisticsMode: "usage",
+    pendingNodePath: null,
   };
 }
 
