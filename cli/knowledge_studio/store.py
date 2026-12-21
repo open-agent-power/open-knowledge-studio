@@ -7,6 +7,7 @@ Repo root resolved via OKS_ROOT env var or current working directory.
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import json
 import logging
@@ -18,7 +19,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, datetime as _datetime_cls
 from pathlib import Path
 
 import yaml
@@ -344,7 +345,7 @@ def compute_score(meta: dict, access_count: int = 0, config: dict | None = None)
         return 0.0
 
     created_raw = meta.get("created", "")
-    if isinstance(created_raw, datetime):
+    if isinstance(created_raw, (datetime, _datetime_cls)):
         created = created_raw
     elif isinstance(created_raw, date):
         created = datetime(created_raw.year, created_raw.month, created_raw.day)
@@ -480,20 +481,79 @@ def _reinforce_on_reconfirmation(slug: str) -> None:
         _update_frontmatter_field(f, "confidence", round(new_conf, 4))
 
 
-def list_wiki_pages(config: dict | None = None) -> list[dict]:
-    wd = wiki_dir()
-    if not wd.exists():
-        return []
+_WIKI_PAGES_CACHE_LOCK = threading.Lock()
+_WIKI_PAGES_CACHE: dict[str, tuple[str, list[dict]]] = {}
 
-    access_counts = _load_access_counts()
-    pages: list[dict] = []
 
-    for f in wd.rglob("*.md"):
+def _wiki_pages_cache_key(wd: Path) -> tuple[str, list[Path]]:
+    """Fingerprint every Wiki markdown file that feeds ``list_wiki_pages``.
+
+    Only parsed file metadata is cached; ``access_counts``, ``config``, and
+    wall-clock decay (``compute_score`` / ``compute_tier``) are applied fresh on
+    every call so crossing a page's exact 24h ``created`` boundary within the
+    same UTC date immediately updates scores, tiers, and sort order.
+    """
+    h = hashlib.sha256()
+    h.update(str(wd).encode("utf-8"))
+    files: list[Path] = []
+    for f in sorted(wd.rglob("*.md")):
         if f.name == "INDEX.md":
             continue
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        files.append(f)
+        rel = f.relative_to(wd).as_posix()
+        h.update(
+            f"{rel}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}:{st.st_ino}:{st.st_mode}\n".encode("utf-8")
+        )
+    return h.hexdigest(), files
+
+
+def _parse_wiki_files(files: list[Path]) -> list[dict]:
+    """Parse raw Wiki frontmatter/body snapshots without clock- or config-dependent fields."""
+    parsed: list[dict] = []
+    for f in files:
         meta = parse_wiki_file(f)
         if not meta:
             continue
+        parsed.append(meta)
+    return parsed
+
+
+def list_wiki_pages(config: dict | None = None) -> list[dict]:
+    """Return parsed wiki pages, reusing file parses while wiki files are unchanged.
+
+    ``recall_knowledge`` calls this on every query; YAML frontmatter parsing
+    dominates steady-state latency. Only raw file parse results are cached per
+    wiki root, while ``access_count``, ``score``, ``tier``, ``quality_score``,
+    and sort order are computed fresh on every call from deep-copied page
+    dicts so neither nested caller mutations nor intra-day decay boundaries can
+    produce stale or poisoned results.
+    """
+    wd = wiki_dir()
+    root_key = str(wd)
+    if not wd.exists():
+        with _WIKI_PAGES_CACHE_LOCK:
+            _WIKI_PAGES_CACHE.pop(root_key, None)
+        return []
+
+    key, files = _wiki_pages_cache_key(wd)
+    with _WIKI_PAGES_CACHE_LOCK:
+        cached = _WIKI_PAGES_CACHE.get(root_key)
+        if cached is not None and cached[0] == key:
+            raw_pages = copy.deepcopy(cached[1])
+        else:
+            parsed = _parse_wiki_files(files)
+            post_key, _ = _wiki_pages_cache_key(wd)
+            if post_key == key:
+                _WIKI_PAGES_CACHE[root_key] = (key, copy.deepcopy(parsed))
+            raw_pages = copy.deepcopy(parsed)
+
+    access_counts = _load_access_counts()
+    pages: list[dict] = []
+    for meta in raw_pages:
         slug = meta["slug"]
         ac = access_counts.get(slug, 0)
         meta["access_count"] = ac
