@@ -208,6 +208,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
             else:
                 # The kernel applies the process umask to the O_CREAT call above.
                 # Avoid reading or mutating the process-global umask here.
+                pass
         except OSError:
             pass
         os.replace(tmp_path, path)
