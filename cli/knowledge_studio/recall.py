@@ -681,6 +681,40 @@ def recall_episodic(
         def _is_excluded(path: Path) -> bool:
             return any(root_dir in path.parents for root_dir in excluded_roots)
 
+        def _bundle_root(path: Path) -> Path | None:
+            for cand in (path.parent, path.parent.parent):
+                if cand == rd or rd not in cand.parents:
+                    continue
+                if (cand / "bundle.json").is_file() or (cand / "metadata.json").is_file():
+                    return cand
+            return None
+
+        def _bundle_priority(path: Path, bundle_dir: Path) -> int:
+            rel = path.relative_to(bundle_dir).as_posix().lower()
+            if rel == "content.md":
+                return 5
+            if rel == "document.md":
+                return 4
+            if rel == "raw.md":
+                return 3
+            if path.suffix.lower() == ".md" and not rel.startswith("source/"):
+                return 2
+            if path.suffix.lower() == ".md":
+                return 1
+            return 0
+
+        bundle_hits: dict[Path, tuple[int, float, dict[str, Any]]] = {}
+
+        def _record_raw_hit(file_path: Path, score: float, payload: dict[str, Any]) -> None:
+            b_root = _bundle_root(file_path)
+            if b_root is None:
+                results.append((score, payload))
+                return
+            prio = _bundle_priority(file_path, b_root)
+            existing = bundle_hits.get(b_root)
+            if existing is None or (prio, score) > (existing[0], existing[1]):
+                bundle_hits[b_root] = (prio, score, payload)
+
         for f in rd.rglob("*.md"):
             if _is_excluded(f):
                 continue
@@ -690,13 +724,13 @@ def recall_episodic(
                     freshness = _freshness_score(f)
                     snippet_idx = content.find(query_lower) if len(query_lower) > 3 else 0
                     snippet = content[snippet_idx:snippet_idx + 300] if snippet_idx >= 0 else content[:300]
-                    results.append((freshness, {
+                    _record_raw_hit(f, freshness, {
                         "type": "raw",
                         "source_path": _portable_source_path(f, root),
                         "snippet": snippet,
                         "freshness": round(freshness, 3),
                         "relevance": round(freshness, 3),
-                    }))
+                    })
             except OSError:
                 continue
 
@@ -711,15 +745,19 @@ def recall_episodic(
                     content = json.dumps(entry, ensure_ascii=False).lower()
                     if _matches_query(content, query_lower, query_tokens):
                         freshness = _freshness_score(f)
-                        results.append((freshness + 0.5, {
+                        _record_raw_hit(f, freshness + 0.5, {
                             "type": "trace",
                             "source_path": _portable_source_path(f, root),
                             "snippet": content[:300],
                             "freshness": round(freshness, 3),
                             "relevance": round(freshness + 0.5, 3),
-                        }))
+                        })
+                        break
             except (json.JSONDecodeError, OSError):
                 continue
+
+        for _prio, score, payload in bundle_hits.values():
+            results.append((score, payload))
 
     profiles_dir = root / "profiles"
     if profiles_dir.exists():
