@@ -426,6 +426,8 @@ def test_connector_fetch_url_error_classification_bundle_traversal_and_capabilit
 
 
 def test_validator_atomic_write_respects_umask_without_mutating_global_state(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX umask semantics are not available on Windows")
     target = tmp_path / "private.json"
     previous = os.umask(0o077)
     try:
