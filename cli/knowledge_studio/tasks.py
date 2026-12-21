@@ -349,6 +349,8 @@ def show(root, task_id):
 
 def list_tasks(root):
     folder = _inside(root, '.oks/tasks')
+    if not folder.is_dir():
+        return []
     result = []
     for path in sorted(folder.glob('*.json'))[:100]:
         value = show(root, path.stem)
@@ -382,9 +384,9 @@ def overview(root, *, now=None):
     from . import reminders
     now = now or datetime.now(UTC)
     folder = _inside(root, '.oks/tasks')
-    paths = list(islice(folder.glob('*.json'), 101))
+    all_paths = sorted(folder.glob('*.json')) if folder.is_dir() else []
     items = []
-    for path in sorted(paths[:100]):
+    for path in all_paths[:100]:
         try:
             task = show(root, path.stem)
             title = handoff._meta(task['agreement']['goal']['text'].encode('utf-8')).get('title')
@@ -412,7 +414,7 @@ def overview(root, *, now=None):
                     or item.get('reminders', {}).get('review_count') or item.get('reminders', {}).get('status') == 'unavailable'):
                 counts['needs_review'] += 1
         counts['due'] += item.get('reminders', {}).get('due_count', 0)
-    return {'tasks': items, 'counts': counts, 'truncated': len(paths) > 100, 'evaluated_at': now.isoformat()}
+    return {'tasks': items, 'counts': counts, 'truncated': len(all_paths) > 100, 'evaluated_at': now.isoformat()}
 
 
 def continuation(value):

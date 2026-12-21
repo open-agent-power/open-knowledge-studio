@@ -29,36 +29,41 @@ _MetadataLoader.add_constructor(
 
 def _metadata(text):
     match = re.match(r"\A\ufeff?---\r?\n(.*?)\r?\n---(?:\r?\n|$)", text, re.S)
-    meta = yaml.load(match[1], Loader=_MetadataLoader) if match else {}
+    try:
+        meta = yaml.load(match[1], Loader=_MetadataLoader) if match else {}
+    except yaml.YAMLError as exc:
+        raise ValueError("Invalid library frontmatter") from exc
     if not isinstance(meta or {}, dict):
         raise ValueError("Library frontmatter must be a mapping")
     return meta or {}
 
 
-def unified_snapshot(path, revision, repository, name, *, approved_only=False):
-    from .linked_sources import _blob, _catalog_snapshot, _git, _has_blob
+def unified_snapshot(path, revision, repository, name, *, approved_only=False, tree=None):
+    from .linked_git import MAX_BLOB_BYTES, _blobs_by_oid, _require_regular_blob, _tree_entries
+    from .linked_sources import _catalog_snapshot
 
+    tree = tree if tree is not None else _tree_entries(path, revision)
     manifest = {}
-    if _has_blob(path, revision, "settings/library.yaml"):
-        manifest = yaml.safe_load(_blob(path, revision, "settings/library.yaml"))
+    if "settings/library.yaml" in tree:
+        manifest_oid = _require_regular_blob(tree, "settings/library.yaml")
+        manifest = yaml.safe_load(_blobs_by_oid(path, [manifest_oid])[manifest_oid])
         if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
                 or manifest.get("layout") != "oks" or manifest.get("repository") != repository):
             raise ValueError("Invalid or mismatched library identity")
     entries = []
-    cataloged = _has_blob(path, revision, "records/catalog/knowledge.yaml")
+    cataloged = "records/catalog/knowledge.yaml" in tree
     if cataloged:
         entries = _catalog_snapshot(
             path, revision, repository, name, approved_only,
             catalog_path="records/catalog/knowledge.yaml",
-            source_path=manifest.get("source_index", "raw/sources/index.json"), unified=True,
+            source_path=manifest.get("source_index", "raw/sources/index.json"),
+            unified=True, tree=tree,
         )["entries"]
     indexed = {e["path"] for e in entries}
-    listing = _git(path, "ls-tree", "-rz", "--full-tree", revision)
-    regular = []
-    for record in filter(None, listing.split(b"\0")):
-        header, raw = record.split(b"\t", 1)
-        mode, kind, _ = header.split()
-        relative = raw.decode("utf-8")
+    regular: list[tuple[str, str]] = []
+    for relative, (mode, kind, oid, size) in tree.items():
+        if kind == b"tree":
+            continue
         parts = PurePosixPath(relative).parts
         if not parts or (parts[0] not in BUCKETS and relative not in {"README.md", "readme.md"}) or not relative.endswith(".md"):
             continue
@@ -68,20 +73,28 @@ def unified_snapshot(path, revision, repository, name, *, approved_only=False):
             continue
         if mode not in {b"100644", b"100755"} or kind != b"blob":
             raise ValueError("Linked content must be a regular committed blob")
-        regular.append(relative)
+        if size > MAX_BLOB_BYTES:
+            raise ValueError("Linked file exceeds 2 MiB")
+        regular.append((relative, oid))
     if len(regular) > 2000:
         raise ValueError("Library exceeds 2000 Markdown entries")
     # A random repository is not a knowledge library.
-    if not cataloged and not _has_blob(path, revision, "wiki"):
+    if not cataloged and "wiki" not in tree:
         raise ValueError("Linked repository has no standard Wiki")
-    used_ids = {e["id"] for e in entries}
-    for relative in sorted(regular):
+
+    selected: list[tuple[str, str, str]] = []
+    for relative, oid in sorted(regular):
         bucket = "reference" if relative in {"README.md", "readme.md"} else relative.split("/")[0]
         if relative in indexed or (cataloged and bucket in {"wiki", "drafts"}):
             continue
         if approved_only and bucket != "wiki":
             continue
-        text = _blob(path, revision, relative).decode("utf-8")
+        selected.append((relative, bucket, oid))
+
+    blobs = _blobs_by_oid(path, [oid for _, _, oid in selected])
+    used_ids = {e["id"] for e in entries}
+    for relative, bucket, oid in selected:
+        text = blobs[oid].decode("utf-8")
         message = None
         if bucket == 'mail':
             from .mail import parse_message_text
@@ -114,7 +127,10 @@ def unified_snapshot(path, revision, repository, name, *, approved_only=False):
         if not isinstance(title, str) or not title.strip():
             heading = re.search(r"^#\s+(.+)$", text, re.M)
             title = heading[1] if heading else PurePosixPath(relative).stem
-        tags = meta.get("tags", meta.get("topics", []))
+        raw_tags = meta.get("tags")
+        if raw_tags is None:
+            raw_tags = meta.get("topics")
+        tags = [] if raw_tags is None else raw_tags
         if isinstance(tags, str):
             tags = [part.strip() for part in tags.split(",") if part.strip()]
         if not isinstance(tags, list) or any(not isinstance(t, str) for t in tags):

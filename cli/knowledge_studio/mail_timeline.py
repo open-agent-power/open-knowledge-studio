@@ -379,15 +379,17 @@ def timeline_data(root: Path, viewer: str = "human", limit: int = DEFAULT_LIMIT)
         elif recipients:
             states = [str(item.get("state") or "created") for item in recipients]
             if len(recipients) == 1:
-                label = STATE_LABELS[states[0]]
+                label = STATE_LABELS.get(states[0], states[0])
             else:
+                ordered = ("acknowledged", "read", "notified", "injected", "created", "archived")
+                extras = tuple(dict.fromkeys(s for s in states if s not in ordered))
                 label = "；".join(
-                    f"{states.count(state)}/{len(states)} 位收件人：{STATE_LABELS[state]}"
-                    for state in ("acknowledged", "read", "notified", "injected", "created")
+                    f"{states.count(state)}/{len(states)} 位收件人：{STATE_LABELS.get(state, state)}"
+                    for state in (*ordered, *extras)
                     if state in states
                 )
             node["delivery_chip"] = {
-                "label": label,
+                "label": label or "已留在知识库",
                 "tone": "ok" if all(state == "acknowledged" for state in states) else "wait",
             }
         else:
