@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+import re
 
 import yaml
 
@@ -35,42 +36,39 @@ def run_health_check() -> dict:
     # v0.6.0: backlink audit — 收集所有 page 的 relates_to，检查双向链接
     # A.relates_to=B 时 B 应有反向引用（relates_to=A 或 body 含 [[A]]/[A](.) 链接）
     relates_map: dict[str, list[tuple[str, str]]] = {}  # slug -> [(target, relationship)]
+    body_links_map: dict[str, set[str]] = {}  # slug -> {linked_target_slugs}
     slug_set: set[str] = set()
     if wd.is_dir():
         for md in sorted(wd.rglob("*.md")):
             if md.name.lower() in {"index.md", "readme.md"}:
                 continue
             total_pages += 1
-            result = _check_wiki_page(md, errors, warnings)
+            result, meta, body = _check_wiki_page(md, errors, warnings)
             if result == "orphan":
                 orphan_pages += 1
             elif result == "dropped":
                 dropped_pages += 1
-            # 收集 relates_to 用于 backlink audit
-            try:
-                text = md.read_text(encoding="utf-8")
-                if text.startswith("---"):
-                    parts = text.split("---", 2)
-                    if len(parts) >= 3:
-                        meta = yaml.safe_load(parts[1].strip()) or {}
-                        slug = meta.get("slug") or md.stem
-                        slug_set.add(slug)
-                        rt = meta.get("relates_to")
-                        if rt:
-                            rel = meta.get("relationship", "see-also")
-                            for t in ([rt] if isinstance(rt, str) else rt):
-                                relates_map.setdefault(slug, []).append((t.strip(), rel))
-            except Exception:
-                pass
+            if isinstance(meta, dict):
+                slug = str(meta.get("slug") or md.stem).strip() or md.stem
+                slug_set.add(slug)
+                rt = meta.get("relates_to")
+                if rt:
+                    rel = str(meta.get("relationship") or "see-also")
+                    items = [rt] if isinstance(rt, str) else (rt if isinstance(rt, list) else [])
+                    for t in items:
+                        if isinstance(t, str) and t.strip():
+                            relates_map.setdefault(slug, []).append((t.strip(), rel))
+                if body:
+                    body_links_map[slug] = _extract_body_slug_links(body)
 
-    # backlink audit: A→B 时检查 B 是否反向引用 A
+    # backlink audit: A→B 时检查 B 是否反向引用 A（relates_to 或正文 [[A]] / [...](A) 链接）
     for src, targets in relates_map.items():
         for target, rel in targets:
             if target not in slug_set:
                 warnings.append(f"Backlink: {src} relates_to '{target}' but no such page exists")
                 continue
             reverse = relates_map.get(target, [])
-            reverse_targets = {t for t, _ in reverse}
+            reverse_targets = {t for t, _ in reverse} | body_links_map.get(target, set())
             if src not in reverse_targets:
                 warnings.append(
                     f"Backlink: {src} →{rel}→ {target} but {target} does not link back to {src}"
@@ -117,17 +115,42 @@ def run_health_check() -> dict:
     }
 
 
-def _check_wiki_page(md: Path, errors: list, warnings: list) -> str:
+_WIKILINK_RE = re.compile(r"(?<!\\)\[\[([^\]|#\n]+)(?:[#|][^\]]*)?\]\]")
+_MDLINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
+
+
+def _extract_body_slug_links(body: str) -> set[str]:
+    linked: set[str] = set()
+    for m in _WIKILINK_RE.finditer(body):
+        raw = m.group(1).strip()
+        if raw:
+            linked.add(Path(raw).stem)
+    for m in _MDLINK_RE.finditer(body):
+        raw = m.group(1).strip()
+        if raw and not raw.startswith(("http://", "https://", "mailto:")):
+            linked.add(Path(raw).stem)
+    return linked
+
+
+def _check_wiki_page(md: Path, errors: list, warnings: list) -> tuple[str, dict | None, str]:
     try:
         text = md.read_text(encoding="utf-8")
         if not text.startswith("---"):
             warnings.append(f"Wiki page missing frontmatter: {md.name}")
-            return "orphan"
+            return "orphan", None, text
         parts = text.split("---", 2)
         if len(parts) < 3:
             warnings.append(f"Wiki page malformed frontmatter: {md.name}")
-            return "orphan"
-        meta = yaml.safe_load(parts[1].strip()) or {}
+            return "orphan", None, ""
+        loaded = yaml.safe_load(parts[1].strip())
+        if loaded is None:
+            meta: dict = {}
+        elif isinstance(loaded, dict):
+            meta = loaded
+        else:
+            warnings.append(f"Wiki page malformed frontmatter (expected mapping): {md.name}")
+            return "orphan", None, parts[2]
+        body = parts[2]
         for field in ("title", "type", "area"):
             if not meta.get(field):
                 warnings.append(f"Wiki page {md.name} missing '{field}'")
@@ -157,17 +180,17 @@ def _check_wiki_page(md: Path, errors: list, warnings: list) -> str:
 
         status = meta.get("status", "active")
         if status == "dropped":
-            return "dropped"
+            return "dropped", meta, body
 
         tags = meta.get("tags", "")
         traces = meta.get("traces")
         if not tags and not traces:
-            return "orphan"
+            return "orphan", meta, body
 
-        return "ok"
+        return "ok", meta, body
     except Exception as e:
         errors.append(f"Wiki page unreadable: {md.name} — {e}")
-        return "orphan"
+        return "orphan", None, ""
 
 
 def _check_recall_params_audit(errors: list[str], warnings: list[str]) -> None:
@@ -186,6 +209,9 @@ def _check_recall_params_audit(errors: list[str], warnings: list[str]) -> None:
     except Exception as e:
         warnings.append(f"recall.yaml unreadable: {e}")
         return
+    if not isinstance(data, dict):
+        warnings.append("recall.yaml malformed: root must be a mapping")
+        return
 
     # 读 load_recall_params 源码, 找所有 data.get("section") 读取
     import inspect
@@ -196,11 +222,10 @@ def _check_recall_params_audit(errors: list[str], warnings: list[str]) -> None:
         return  # 源码不可读, 跳过
 
     def _section_read(section: str) -> bool:
-        # load_recall_params 用 data.get("section") 读 section
-        return f'data.get("{section}"' in src
+        return f'data.get("{section}"' in src or f"data.get('{section}'" in src
 
     def _topkey_read(key: str) -> bool:
-        return f'.get("{key}"' in src
+        return f'.get("{key}"' in src or f".get('{key}'" in src
 
     for key, val in data.items():
         if isinstance(val, dict):

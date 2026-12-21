@@ -129,7 +129,7 @@ OKS recall@1 = 92.0% 在同一个 LoCoMo 数据集上超过 OpenViking 的完整
 
 > 💡 **第一次用 OKS？** 先读[从这里开始](https://open-agent-power.github.io/open-knowledge-studio/)——它讲清记忆生命周期和 OKS 在你 Agent 栈里的位置。
 
-需要 Python 3.10+。
+需要 Python 3.12+。
 
 ```bash
 pipx install open-knowledge-studio && pipx ensurepath
