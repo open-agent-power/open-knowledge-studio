@@ -102,6 +102,8 @@ for _module in (
     "mindmap",
     "onboarding",
     "libraries",
+    "quick-search",
+    "date-picker",
     "learning-graph",
     "graph-text",
     "graph-camera",
