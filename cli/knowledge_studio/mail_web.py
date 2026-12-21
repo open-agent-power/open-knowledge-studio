@@ -372,10 +372,10 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             node = VfsResolver(self.kb_root).resolve(target_uri)
                             if node.path is not None and node.path.suffix.lower() == ".md":
-                                _, body, _ = studio._markdown(content) if offset == 0 else ({}, content, 0)
+                                meta, body, _ = studio._markdown(content) if offset == 0 else ({}, content, 0)
                                 relative = node.path.resolve().relative_to(self.kb_root.resolve()).as_posix()
                                 parts = relative.split("/")
-                                rendered = (mail_media.render_body(self.kb_root, relative, {}, body, md_to_html)
+                                rendered = (mail_media.render_body(self.kb_root, relative, meta, body, md_to_html)
                                             if parts[0] in studio.READ_ROOTS and not any(x.startswith(".") for x in parts)
                                             else md_to_html(body))
                         if rendered is not None:
