@@ -10,7 +10,7 @@ Open Knowledge Studio is a file-based knowledge base system designed for use wit
 
 - **5 cognitive buckets (profiles/, raw/, wiki/, drafts/, mail/) + 2 infrastructure layers (settings/, _meta/)**: profiles/ incl. recipes, goals; mail/ is short-lived coordination, not recallable knowledge
 - **Agent-Native ingestion pipeline**: Source → Provider → EvidenceFragment → EvidenceManifest → `oks raw-commit` → Raw Bundle v0.2 → Candidate → Human Review → Wiki
-- **6+1-factor recall engine**: token overlap + substring + topic trace + type boost + review bonus (failure lessons rank higher) + memory curve + optional goal boost (active goals lift on-scope pages; no-op without goals)
+- **Triple-Layer Recall engine (`CONSTITUTION A8`)**: SQLite FTS5 Node-BM25 retrieval + Soul Boost injection + memory curve decay + optional `min_score` noise floor / abstention + optional goal boost (`native` 6+1 factor retained as opt-in experiment)
 - **4 knowledge relationships**: supersedes, enriches, confirms, challenges (CONSTITUTION A4)
 - **Recipes & goals**: executable automation recipes + goal-aware recall boosting
 - **Dreaming cycle**: raw → AI distill → drafts → human review → wiki
@@ -26,7 +26,7 @@ Open Knowledge Studio is a file-based knowledge base system designed for use wit
 | **What** | Original article, paper, repo note, or conversation | Durable takeaway, distilled and curated |
 | **Who writes** | Human collects, LLM reads only | LLM writes via Dreaming, human approves |
 | **Decay** | None | Type-specific λ |
-| **Recall** | Keyword + freshness | 6+1-factor relevance + memory curve |
+| **Recall** | Keyword + freshness | Triple-Layer Recall (Node-BM25 + Soul Boost + memory curve) |
 | **Advantage** | Date-based ({YYYY}/{MM}/{DD}/{source}/), A/B/C grading, fingerprint dedup | 22-domain structure, decay tiers, 4 relationships |
 
 A strong workflow: save the source into `raw/`, then distill the parts worth keeping into `wiki/` memories.
@@ -59,7 +59,7 @@ raw/ (human-collected or tool-processed materials)
 drafts/ (intermediate proposals)
   ↓ /promote skill — human review
 wiki/ (curated knowledge, with decay)
-  ↓ oks recall / /query skill — 6+1-factor recall
+  ↓ oks recall / /query skill — Triple-Layer Recall
 injected into Claude Code context
 ```
 
@@ -107,7 +107,7 @@ open-knowledge-studio/
 |-------|---------|
 | `/assess` | Q&A builds profile + active goals, verify recall boost (initial setup + tuning) |
 | `/ingest` | Agent-native evidence ingestion (Source → Provider → Fragment → Manifest → raw-commit) |
-| `/query` | 6+1-factor recall → inject into context → AI answers with citations |
+| `/query` | Triple-Layer Recall → inject into context → AI answers with citations |
 | `/lint` | Scan wiki/: frontmatter, orphans, broken links, stale |
 | `/compile` | Re-compile concept pages from sources → drafts/ |
 | `/status` | Overview: wiki count, tier distribution, drafts, quality |
@@ -132,7 +132,7 @@ oks ingest prepare <source>
 oks ingest run <source>   # compatibility entry point; no Wiki promotion
 
 # Recall (the single retrieval entry — Agent-facing, injected via hook)
-oks recall <query> [--topic-id ID] [--limit 5] [--scope AREA] [--type strategy] [--knowledge-only] [--goal active|none|SLUG] [--format table|json] [--explain]
+oks recall <query> [--topic-id ID] [--limit 5] [--scope AREA] [--type strategy] [--knowledge-only] [--goal active|none|SLUG] [--floor SCORE] [--format table|json] [--explain]
 oks wiki list [--domain] [--type] [--status active]
 oks wiki get <slug>
 oks wiki create --title "..." --type concept --area computing --importance 0.7
@@ -146,8 +146,8 @@ oks capability list | status [--json/--text] | guide <provider-id>
 oks capability install <name> [--yes]
 oks hook install [--editor claude|qoder|codex|both] [--path DIR]   # prompt recall + post-tool conflict detection
 oks hook status                                                     # wired state + Codex /hooks trust reminder
-oks eval recall <dataset.yaml> --output <run.json>
-oks eval compare <baseline.json> <candidate.json> [--output <comparison.json>]
+oks eval recall <dataset.yaml> --output <run.json> [--min-score SCORE]
+oks eval compare <baseline.json> <candidate.json> [--output <comparison.json>] [--vary VARIABLE]
 oks trace start <goal-id> [--run-id ID]
 oks trace append <run-id> --type <event> --actor <actor> --payload '<json>'
 oks trace judge <run-id> --outcome pass --comment "..."
@@ -172,9 +172,13 @@ oks security sanitize <file>
 - **Atomic writes** — all persistent writes use mkstemp + fsync + os.replace.
 - **Never auto-promote** raw content to wiki/ without human review.
 
-## Project-specific safety rules
+## Project-specific safety & development rules
 
-- Personal knowledge lives in a separate instance created by `oks init <path>`; this repository is reusable Studio code and must not remain the long-term destination for personal Wiki or Raw state.
+See [DEVELOPMENT.md](DEVELOPMENT.md) and [CONSTITUTION.md](CONSTITUTION.md) for the full engineering principles and module contracts:
+
+- **Evidence over hype**: Every change to retrieval, indexing, or workflows must be justified by real-KB benchmarks (`oks eval recall` / `oks eval compare`, latency, abstention accuracy, UX friction) — avoid speculative complexity or mixing soul boosts back into FTS5 retrieval (`A8`).
+- **Subtraction first**: Keep CLI startup lean (lazy-load heavy formatters/extensions, group help cleanly), avoid writing `.abstract.md` / `.overview.md` sidecars into user repos, filter weak noise with `min_score`, and remove broken or redundant surface before adding new dependencies.
+- **Write boundary = trust boundary**: Personal knowledge lives in a separate instance created by `oks init <path>`; this repository is reusable Studio code and must not remain the long-term destination for personal Wiki, Raw state, or secrets. Keep `raw/` read-only/source-attributed and never auto-promote to `wiki/`.
 - Every `git push`, Pull Request create/update/close, Merge, Pages/Release publication, deployment, remote setting change, or external message requires the user's explicit authorization for that exact action. A general “continue” or authorization for a different action does not count.
 - Without that authorization, stop after local editing, validation, diff review, and read-only remote inspection. A Draft PR is still an external action.
 - Context compaction is controlled by the client or runtime; this file cannot set an automatic threshold or reveal an unexposed usage percentage. If the client explicitly reports 80% usage, or at major milestones and around unusually large tool output, preserve a structured checkpoint before invoking an actually available compaction mechanism.
