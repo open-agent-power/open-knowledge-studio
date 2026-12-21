@@ -4,6 +4,7 @@ import email.message
 import hashlib
 import io
 import json
+import os
 import ssl
 import subprocess
 from pathlib import Path

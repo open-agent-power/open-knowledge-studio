@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -184,8 +185,18 @@ def _atomic_write_text(path: Path, text: str) -> None:
         existing_mode = path.stat().st_mode & 0o777
     except OSError:
         pass
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
+    fd = None
+    tmp_path = None
+    for _ in range(100):
+        candidate = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+            tmp_path = candidate
+            break
+        except FileExistsError:
+            continue
+    if fd is None or tmp_path is None:
+        raise FileExistsError(f"Could not create a unique temporary file for {path}")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
@@ -195,9 +206,8 @@ def _atomic_write_text(path: Path, text: str) -> None:
             if existing_mode is not None:
                 os.chmod(tmp_path, existing_mode)
             else:
-                umask = os.umask(0o077)
-                os.umask(umask)
-                os.chmod(tmp_path, 0o666 & ~umask)
+                # The kernel applies the process umask to the O_CREAT call above.
+                # Avoid reading or mutating the process-global umask here.
         except OSError:
             pass
         os.replace(tmp_path, path)
