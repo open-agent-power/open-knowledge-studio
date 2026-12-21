@@ -47,6 +47,7 @@ import { createDatePicker } from "./studio/date-picker.js";
     openKnowledgeNode,
     changeDate,
     selectDatedRecord,
+    openDatedRecordFromSearch,
     updateRoute,
     setDiscussionMode,
   };
@@ -345,36 +346,103 @@ import { createDatePicker } from "./studio/date-picker.js";
         item = await request("/api/studio/file?" + new URLSearchParams({ path }));
       }
       const title = item.title || path;
+      const canEditDiscuss =
+        writable() &&
+        typeof path === "string" &&
+        (path.startsWith("profiles/discuss/") || path.startsWith("discuss/"));
       $("fileTitle").textContent = title;
       if ($("filePath")) $("filePath").textContent = item.path || path;
       $("fileText").textContent = item.text || "";
       const bodyEl = $("fileBody");
       const toggleBtn = $("toggleFileMode");
-      if (bodyEl && typeof item.body_html === "string") {
-        bodyEl.innerHTML = item.body_html;
+      const editBtn = $("editFileMode");
+      const editorEl = $("fileEditor");
+      const editFooter = $("fileEditFooter");
+      const editError = $("fileEditError");
+      const saveBtn = $("saveFileEdit");
+      const cancelBtn = $("cancelFileEdit");
+
+      let mode = bodyEl && typeof item.body_html === "string" ? "read" : "raw";
+
+      const renderBodyHtml = (doc) => {
+        if (!bodyEl || typeof doc.body_html !== "string") return;
+        bodyEl.innerHTML = doc.body_html;
         const first = bodyEl.firstElementChild;
-        if (first && /^H[1-6]$/.test(first.tagName) && first.textContent.trim() === title.trim()) {
+        if (first && /^H[1-6]$/.test(first.tagName) && first.textContent.trim() === (doc.title || title).trim()) {
           first.remove();
         }
-        let rawMode = false;
-        const syncMode = () => {
-          bodyEl.hidden = rawMode;
-          $("fileText").hidden = !rawMode;
-          if (toggleBtn) toggleBtn.textContent = rawMode ? "阅读" : "源码";
-        };
-        if (toggleBtn) {
-          toggleBtn.hidden = false;
-          toggleBtn.onclick = () => {
-            rawMode = !rawMode;
-            syncMode();
-          };
+      };
+      renderBodyHtml(item);
+
+      const syncMode = () => {
+        const editing = mode === "edit";
+        if (bodyEl) bodyEl.hidden = mode !== "read";
+        $("fileText").hidden = mode !== "raw";
+        if (editorEl) editorEl.hidden = !editing;
+        if (editFooter) editFooter.hidden = !editing;
+        if (editError) {
+          editError.hidden = true;
+          editError.textContent = "";
         }
-        syncMode();
-      } else {
-        if (bodyEl) bodyEl.hidden = true;
-        if (toggleBtn) toggleBtn.hidden = true;
-        $("fileText").hidden = false;
+        if (toggleBtn) {
+          toggleBtn.hidden = editing || !(bodyEl && typeof item.body_html === "string");
+          toggleBtn.textContent = mode === "raw" ? "阅读" : "源码";
+        }
+        if (editBtn) {
+          editBtn.hidden = !canEditDiscuss || editing;
+        }
+      };
+
+      if (toggleBtn) {
+        toggleBtn.onclick = () => {
+          mode = mode === "raw" ? "read" : "raw";
+          syncMode();
+        };
       }
+      if (editBtn && editorEl && editFooter && saveBtn && cancelBtn) {
+        editBtn.onclick = () => {
+          editorEl.value = item.text || "";
+          mode = "edit";
+          syncMode();
+          editorEl.focus?.();
+        };
+        editorEl.oninput = () => {
+          state.dirty = editorEl.value !== (item.text || "");
+        };
+        cancelBtn.onclick = () => {
+          if (state.saving) return;
+          state.dirty = false;
+          mode = bodyEl && typeof item.body_html === "string" ? "read" : "raw";
+          syncMode();
+        };
+        saveBtn.onclick = async () => {
+          if (state.saving) return;
+          saveBtn.disabled = true;
+          cancelBtn.disabled = true;
+          const ok = await saveDocument(item, editorEl.value);
+          saveBtn.disabled = false;
+          cancelBtn.disabled = false;
+          if (!ok) {
+            if (editError) {
+              editError.textContent = $("status").textContent || "保存失败";
+              editError.hidden = false;
+            }
+            return;
+          }
+          const fresh = await request("/api/studio/file?" + new URLSearchParams({ path: item.path || path }));
+          item = fresh;
+          $("fileTitle").textContent = fresh.title || title;
+          $("fileText").textContent = fresh.text || "";
+          renderBodyHtml(fresh);
+          mode = bodyEl && typeof fresh.body_html === "string" ? "read" : "raw";
+          syncMode();
+        };
+      }
+      $("closeFile").onclick = () => {
+        if (mode === "edit" && !canLeave()) return;
+        $("fileDialog").close();
+      };
+      syncMode();
       $("fileDialog").showModal();
     } catch (e) {
       status(e.message);
@@ -502,6 +570,18 @@ import { createDatePicker } from "./studio/date-picker.js";
         await inspect(filePath);
       }
     } catch (e) { status(e.message); render(); }
+  }
+  async function openDatedRecordFromSearch(targetTab, date, filePath) {
+    if (!canLeave()) return;
+    state.tab = targetTab === "discuss" ? "discuss" : "goals";
+    if (state.tab === "discuss") state.discuss = "history";
+    if (date) {
+      await selectDatedRecord(date, filePath);
+      return;
+    }
+    await selectDate();
+    await loadView(true);
+    if (filePath) await inspect(filePath);
   }
   $("scope").onchange = event => { void changeDate(event.target.value); };
   for (const [id, step] of [["previousDay", -1], ["nextDay", 1]]) {

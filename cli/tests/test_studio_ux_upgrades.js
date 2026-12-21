@@ -320,9 +320,27 @@ test("Knowledge view supports query return, abstention banner, wide toggle, back
   assert.match(aside.textContent, /已拒答：全部候选低于阈值 min_score=12/);
   assert.match(aside.textContent, /4\.10/);
 
-  // 4. openByPath jumps directly to requested page
+  // 4. openByPath jumps directly to requested page with parent back button + breadcrumb
   await view.openByPath("wiki/computing/db/source.md");
   assert.match(aside.textContent, /Source Referrer/);
+  const crumbs = all(aside).filter((n) => n.tagName === "button" && n.className?.includes("reader-crumb"));
+  assert.ok(crumbs.length >= 2, "deep node must render ancestor breadcrumb trail");
+  const upBtn = all(aside).find((n) => n.tagName === "button" && n.textContent.includes("上一级"));
+  assert.ok(upBtn, "deep node must offer a back-to-parent button");
+
+  // 5. Clicking parent navigates up and shows history back button; drilling into child and clicking ← 返回 returns to parent
+  await upBtn.onclick();
+  const childBtn = all(aside).find((n) => n.tagName === "button" && n.className?.includes("knowledge-child") && n.textContent.includes("Target Page"));
+  assert.ok(childBtn, "parent group should list child items");
+  await childBtn.onclick();
+  assert.match(aside.textContent, /Target Page/);
+  const histBackBtn = all(aside).find((n) => n.tagName === "button" && n.textContent === "← 返回");
+  assert.ok(histBackBtn, "drilling into child must render ← 返回 history button");
+  await histBackBtn.onclick();
+  assert.ok(
+    all(aside).some((n) => n.tagName === "button" && n.className?.includes("knowledge-child") && n.textContent.includes("Target Page")),
+    "clicking ← 返回 should return to parent folder listing",
+  );
 });
 
 test("Quick search Cmd+K palette searches, shows snippets/abstention, and jumps to reader", async () => {
@@ -532,4 +550,69 @@ test("Date picker anti-bloat filters split active vs completed goals, fold month
   const cards = dialog.querySelectorAll("button.dated-record-card");
   assert.equal(cards.length, 1);
   assert.match(cards[0].textContent, /Goal 21/);
+});
+
+
+test("graph-text wrapLabel breaks on word/hyphen boundaries instead of mid-word", async () => {
+  const { wrapLabel } = await import(moduleUrl(source("studio/graph-text.js")));
+  const lines = wrapLabel("OKS Studio Triple-Layer Architecture", 22, 3);
+  assert.ok(lines.length >= 2);
+  assert.ok(!lines.some((line) => line.endsWith("Laye")), `Unexpected mid-word split: ${JSON.stringify(lines)}`);
+  assert.ok(!lines.some((line) => line.startsWith("r ")), `Unexpected orphan letter: ${JSON.stringify(lines)}`);
+});
+
+test("Quick search Cmd+K supports cross-bucket 讨论/目标 search and jumps directly", async () => {
+  const dom = makeDom();
+  const docListeners = {};
+  const jumped = [];
+  const dialog = dom.$("quickSearchDialog");
+  dialog.open = false;
+  dialog.showModal = function () { this.open = true; };
+  dialog.close = function () { this.open = false; };
+  const state = { tab: "learning", learn: "graph", pendingNodePath: null };
+  const api = {
+    async request(url) {
+      if (url.includes("/api/studio/scopes?kind=discuss")) {
+        return {
+          scopes: [{
+            path: "profiles/discuss/2026/12/05",
+            files: [{ path: "profiles/discuss/2026/12/05/ux.md", title: "Obsidian Media UX", date: "2026-12-05", preview: "Archive images cleanly", status: "active" }],
+          }],
+        };
+      }
+      return { knowledge: [], diagnostics: { actual_backends: ["fts5"] } };
+    },
+  };
+  const code = source("studio/quick-search.js").replace("export function createQuickSearch", "function createQuickSearch");
+  const sandbox = {
+    URLSearchParams, performance, Array, Object, String, Number, JSON, Set,
+    document: {
+      addEventListener(type, fn) { docListeners[type] = fn; },
+      removeEventListener(type) { delete docListeners[type]; },
+    },
+  };
+  vm.runInNewContext(code + "\nthis.createQuickSearch = createQuickSearch;", sandbox);
+  const quick = sandbox.createQuickSearch({
+    dom, state, api,
+    actions: {
+      canLeave: () => true,
+      openDatedRecordFromSearch: async (tab, date, path) => { jumped.push({ tab, date, path }); },
+    },
+  });
+  cleanups.push(() => quick.destroy());
+
+  quick.open();
+  const discussBtn = dialog.querySelectorAll("button.records-filter-pill").find((b) => b.textContent === "讨论");
+  assert.ok(discussBtn);
+  discussBtn.onclick();
+  const input = dialog.querySelector("input");
+  const form = dialog.querySelector("form");
+  input.value = "Obsidian";
+  await form.onsubmit({ preventDefault() {} });
+  await settle();
+  assert.match(dialog.textContent, /Obsidian Media UX/);
+  const hitBtn = dialog.querySelector("button.quick-search-item");
+  hitBtn.onclick();
+  await settle();
+  assert.deepEqual(jumped, [{ tab: "discuss", date: "2026-12-05", path: "profiles/discuss/2026/12/05/ux.md" }]);
 });

@@ -6,10 +6,11 @@ export function createQuickSearch({ dom, state, actions, api }) {
   if (!trigger || !dialog) return null;
 
   let built = false;
+  let scopeKind = "wiki"; // "wiki" | "discuss" | "goal"
   let results = [];
   let activeIndex = -1;
   let searchSeq = 0;
-  let inputEl, submitBtn, goalToggle, statusEl, listEl;
+  let inputEl, submitBtn, goalLabel, goalToggle, statusEl, listEl, scopeBtns = [];
 
   function build() {
     if (built) return;
@@ -18,7 +19,36 @@ export function createQuickSearch({ dom, state, actions, api }) {
     const header = el("header", "quick-search-header");
     const closeBtn = button("×", () => close(), "quick-search-close");
     closeBtn.setAttribute("aria-label", "关闭全局检索");
-    header.append(el("span", null, "全局知识检索 · Recall"), closeBtn);
+    header.append(el("span", null, "全局检索 · Recall"), closeBtn);
+
+    const scopeBar = el("div", "quick-search-scopes");
+    scopeBtns = [];
+    for (const [key, label] of [
+      ["wiki", "Wiki 知识"],
+      ["discuss", "讨论"],
+      ["goal", "目标"],
+    ]) {
+      const b = button(
+        label,
+        () => {
+          if (scopeKind === key) return;
+          scopeKind = key;
+          syncScopeUi();
+          if ((inputEl?.value || "").trim()) void runSearch();
+          else {
+            results = [];
+            activeIndex = -1;
+            listEl.replaceChildren();
+            statusEl.textContent = "";
+          }
+        },
+        key === scopeKind ? "records-filter-pill active" : "records-filter-pill",
+      );
+      b.dataset.scope = key;
+      b.setAttribute("aria-pressed", key === scopeKind ? "true" : "false");
+      scopeBtns.push(b);
+      scopeBar.append(b);
+    }
 
     const form = el("form", "quick-search-form");
     inputEl = el("input");
@@ -30,7 +60,7 @@ export function createQuickSearch({ dom, state, actions, api }) {
     form.append(inputEl, submitBtn);
 
     const optionsBar = el("div", "quick-search-options");
-    const goalLabel = el("label", "quick-search-goal");
+    goalLabel = el("label", "quick-search-goal");
     goalToggle = el("input");
     goalToggle.type = "checkbox";
     goalLabel.append(goalToggle, el("span", null, "关联当前目标 (goal boost)"));
@@ -65,7 +95,17 @@ export function createQuickSearch({ dom, state, actions, api }) {
       close();
     };
 
-    dialog.replaceChildren(header, form, optionsBar, listEl);
+    dialog.replaceChildren(header, scopeBar, form, optionsBar, listEl);
+    syncScopeUi();
+  }
+
+  function syncScopeUi() {
+    for (const b of scopeBtns) {
+      const active = b.dataset.scope === scopeKind;
+      b.className = active ? "records-filter-pill active" : "records-filter-pill";
+      b.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    if (goalLabel) goalLabel.hidden = scopeKind !== "wiki";
   }
 
   function setActive(index) {
@@ -82,6 +122,18 @@ export function createQuickSearch({ dom, state, actions, api }) {
 
   async function openHit(hit) {
     if (!actions.canLeave()) return;
+    if (hit._bucket === "discuss" || hit._bucket === "goal") {
+      const targetTab = hit._bucket === "discuss" ? "discuss" : "goals";
+      close();
+      if (typeof actions.openDatedRecordFromSearch === "function") {
+        await actions.openDatedRecordFromSearch(targetTab, hit.date, hit.path);
+      } else if (hit.date && typeof actions.selectDatedRecord === "function") {
+        await actions.selectDatedRecord(hit.date, hit.path);
+      } else {
+        await actions.inspect?.(hit.path);
+      }
+      return;
+    }
     const targetPath = hit.file_path || hit.path || hit.uri || hit.slug || "";
     close();
     if (typeof actions.openKnowledgeNode === "function") {
@@ -163,6 +215,31 @@ export function createQuickSearch({ dom, state, actions, api }) {
     });
   }
 
+  function renderScopeResults(kind, items, elapsedMs) {
+    listEl.replaceChildren();
+    results = items;
+    activeIndex = results.length ? 0 : -1;
+    const label = kind === "discuss" ? "讨论" : "目标";
+    statusEl.textContent = `${label} · ${elapsedMs} ms · ${results.length} 命中`;
+    if (!results.length) {
+      listEl.append(el("div", "empty", `没有匹配的${label}记录`));
+      return;
+    }
+    results.forEach((hit, idx) => {
+      const item = button("", () => void openHit(hit), "quick-search-item");
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", idx === 0 ? "true" : "false");
+      const top = el("div", "quick-search-item-head");
+      top.append(
+        el("strong", null, hit.title || hit.path),
+        el("span", "quick-search-score", [hit.date || "长期", hit.status || ""].filter(Boolean).join(" · ")),
+      );
+      item.append(top);
+      if (hit.preview) item.append(el("p", "hit-snippet", hit.preview));
+      listEl.append(item);
+    });
+  }
+
   async function runSearch() {
     const query = (inputEl?.value || "").trim();
     if (!query) return;
@@ -171,6 +248,25 @@ export function createQuickSearch({ dom, state, actions, api }) {
     submitBtn.disabled = true;
     statusEl.textContent = "检索中…";
     try {
+      if (scopeKind === "discuss" || scopeKind === "goal") {
+        const data = await api.request("/api/studio/scopes?" + new URLSearchParams({ kind: scopeKind }));
+        if (seq !== searchSeq) return;
+        const q = query.toLocaleLowerCase();
+        const seen = new Set();
+        const matched = [];
+        for (const sc of data?.scopes || []) {
+          for (const f of sc.files || []) {
+            if (!f?.path || seen.has(f.path)) continue;
+            seen.add(f.path);
+            if ([f.title, f.preview, f.date, f.path].some((v) => String(v || "").toLocaleLowerCase().includes(q))) {
+              matched.push({ ...f, _bucket: scopeKind });
+            }
+          }
+        }
+        matched.sort((a, b) => (b.date || "0000-00-00").localeCompare(a.date || "0000-00-00"));
+        renderScopeResults(scopeKind, matched.slice(0, 15), Math.round(performance.now() - started));
+        return;
+      }
       const payload = {
         query,
         limit: 8,
