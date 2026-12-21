@@ -346,16 +346,40 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_bytes(200, mime, data)
                 return
             elif route == "/api/studio/fs":
+                from .vfs import OksUri, VfsResolver
                 from .vfs_observation import execute
 
+                operation = query.get("operation", ["ls"])[0]
+                target_uri = query.get("uri", ["oks://"])[0]
+                offset = int(query.get("offset", ["0"])[0])
                 result = execute(
                     self.kb_root,
-                    query.get("operation", ["ls"])[0],
-                    query.get("uri", ["oks://"])[0],
+                    operation,
+                    target_uri,
                     query=query.get("query", [""])[0],
-                    offset=int(query.get("offset", ["0"])[0]),
+                    offset=offset,
                     limit=int(query.get("limit", ["20000"])[0]),
                 )
+                if operation == "read" and query.get("render", [""])[0] == "html":
+                    content = result.get("result", {}).get("content")
+                    if isinstance(content, str):
+                        uri = OksUri.parse(target_uri)
+                        rendered = None
+                        if uri.scope == "team":
+                            if target_uri.lower().endswith(".md"):
+                                _, body, _ = studio._markdown(content) if offset == 0 else ({}, content, 0)
+                                rendered = md_to_html(body)
+                        else:
+                            node = VfsResolver(self.kb_root).resolve(target_uri)
+                            if node.path is not None and node.path.suffix.lower() == ".md":
+                                _, body, _ = studio._markdown(content) if offset == 0 else ({}, content, 0)
+                                relative = node.path.resolve().relative_to(self.kb_root.resolve()).as_posix()
+                                parts = relative.split("/")
+                                rendered = (mail_media.render_body(self.kb_root, relative, {}, body, md_to_html)
+                                            if parts[0] in studio.READ_ROOTS and not any(x.startswith(".") for x in parts)
+                                            else md_to_html(body))
+                        if rendered is not None:
+                            result = {**result, "rendered_html": rendered}
             elif route == "/api/studio/fs-history":
                 from .vfs_observation import history
 
