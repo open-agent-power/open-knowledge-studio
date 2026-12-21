@@ -2,6 +2,8 @@
 
 import importlib.util
 import json
+import os
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -176,3 +178,34 @@ def test_mail_d1_per_agent_read_state(tmp_path):
     mails_a2 = mod._load_unread_mail(tmp_path, limit=3, agent_id="codex")
     assert len(mails_a2) == 0
     del os.environ["OKS_ROOT"]
+
+
+def test_atomic_writes_respect_umask_and_preserve_existing_mode(tmp_path):
+    from knowledge_studio.store import _atomic_write
+
+    previous = os.umask(0o077)
+    try:
+        target = tmp_path / "private.json"
+        _atomic_write(target, "private")
+        observed = os.umask(0o077)
+        os.umask(observed)
+    finally:
+        os.umask(previous)
+    assert observed == 0o077
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+    target.chmod(0o640)
+    _atomic_write(target, "updated")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+
+    persistence = _load_hook_persistence()
+    hook_target = tmp_path / "hook.json"
+    previous = os.umask(0o077)
+    try:
+        persistence.atomic_write_text(hook_target, "private")
+        observed = os.umask(0o077)
+        os.umask(observed)
+    finally:
+        os.umask(previous)
+    assert observed == 0o077
+    assert stat.S_IMODE(hook_target.stat().st_mode) == 0o600
