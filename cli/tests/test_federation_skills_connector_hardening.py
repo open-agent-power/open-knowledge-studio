@@ -422,3 +422,16 @@ def test_connector_fetch_url_error_classification_bundle_traversal_and_capabilit
     py_check = next(c for c in checks if c["type"] == "python_import")
     assert py_check["available"] is True
     assert py_check["name"] == "pyyaml"
+
+
+def test_validator_atomic_write_respects_umask_without_mutating_global_state(tmp_path: Path) -> None:
+    target = tmp_path / "private.json"
+    previous = os.umask(0o077)
+    try:
+        validator._atomic_write_text(target, "{\"private\": true}\n")
+        observed = os.umask(0o077)
+        os.umask(observed)
+    finally:
+        os.umask(previous)
+    assert observed == 0o077
+    assert target.stat().st_mode & 0o777 == 0o600

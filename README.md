@@ -137,7 +137,7 @@ OKS recall@1 = 92.0% beats OpenViking's full QA accuracy 82.86% on the same LoCo
 
 > 💡 **New to OKS?** Read [start-here](https://open-agent-power.github.io/open-knowledge-studio/) first — it walks through the memory lifecycle and where OKS fits in your Agent stack.
 
-Requires Python 3.10+.
+Requires Python 3.12+.
 
 ```bash
 pipx install open-knowledge-studio && pipx ensurepath
