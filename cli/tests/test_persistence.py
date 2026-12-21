@@ -181,6 +181,10 @@ def test_mail_d1_per_agent_read_state(tmp_path):
 
 
 def test_atomic_writes_respect_umask_and_preserve_existing_mode(tmp_path):
+    if os.name == "nt":
+        import pytest
+
+        pytest.skip("POSIX umask and permission-bit semantics are not available on Windows")
     from knowledge_studio.store import _atomic_write
 
     previous = os.umask(0o077)
