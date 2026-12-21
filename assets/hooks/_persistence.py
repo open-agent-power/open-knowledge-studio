@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import secrets
+import stat as _stat
 import tempfile
 import time
 from contextlib import contextmanager
@@ -78,14 +80,35 @@ def _ensure_windows_lock_file(lock_path: Path) -> None:
             seed.flush()
 
 
+def _atomic_temp_file(path: Path) -> tuple[int, str]:
+    """Create a sibling temp file with normal kernel umask handling."""
+    if os.name == "nt":
+        return tempfile.mkstemp(dir=str(path.parent), suffix=".tmp", prefix=path.stem)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    for _ in range(100):
+        tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+        try:
+            return os.open(tmp, flags, 0o666), str(tmp)
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"Could not create a unique temporary file for {path}")
+
+
 def atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp", prefix=path.stem)
+    existing_mode = None
+    if os.name != "nt":
+        with contextlib.suppress(OSError):
+            existing_mode = _stat.S_IMODE(path.stat().st_mode)
+    fd, tmp = _atomic_temp_file(path)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        if os.name != "nt" and existing_mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, existing_mode)
         os.replace(tmp, str(path))
         with contextlib.suppress(OSError):
             directory = os.open(str(path.parent), os.O_RDONLY)
