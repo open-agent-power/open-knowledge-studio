@@ -554,7 +554,17 @@ def run_ingest(args: argparse.Namespace) -> int:
         raise FileNotFoundError(Path(args.source).expanduser().resolve())
 
     output = (args.output or default_ingest_output(args.source)).expanduser().resolve()
-    extractor_python = _extractor_python(extractor)
+    try:
+        extractor_python = _extractor_python(extractor)
+    except RuntimeError:
+        if (
+            extractor == "markitdown"
+            and not is_url(args.source)
+            and Path(args.source).suffix.lower() in {".md", ".txt", ".csv"}
+        ):
+            extractor_python = Path(sys.executable)
+        else:
+            raise
     timeout = ingest_timeout_seconds(args, extractor)
     tier = canonical_evidence_tier(args.mode)
     started = time.monotonic()

@@ -110,8 +110,14 @@ test("discussion history uses the upstream slider and retained Markdown snapshot
   range.value="0";range.oninput();await settle();
   assert.equal(page.calls.graphs.at(-1).nodes[0].id,"old");
   page.calls.select({path:"profiles/discuss/old.md",title:"Old"});
+  const detail=page.stage.children[1];
+  assert.equal(detail.hidden,false);
   const article=all(page.stage).find(n=>n.tagName==="article");
   assert.equal(article.innerHTML,"<p>Original</p>");
+  const closeBtn=all(detail).find(n=>n.tagName==="button"&&n["aria-label"]==="关闭详情");
+  assert.ok(closeBtn);
+  closeBtn.onclick();
+  assert.equal(detail.hidden,true);
   range.onkeydown({key:"End",preventDefault(){}});await settle();
   assert.equal(page.calls.graphs.at(-1).nodes[0].id,"drafts/a.md");
   assert.deepEqual(page.calls.opens,[]);

@@ -8,6 +8,7 @@ export function createSettingsView({ dom, state, actions, api }) {
     search_backend: "检索算法",
     recall_topn: "召回数量",
     recall_floor: "相关性阈值",
+    recall_min_score: "拒答阈值 (min_score)",
     recall_minlen: "最短查询",
     recall_cooldown: "冷却秒数",
     embedding_fallback: "向量补召回",
@@ -199,11 +200,19 @@ export function createSettingsView({ dom, state, actions, api }) {
         "search_backend",
         "recall_topn",
         "recall_floor",
+        "recall_min_score",
         "recall_minlen",
         "recall_cooldown",
         "embedding_fallback",
       ])
         parameter(recall, key);
+      recall.append(
+        el(
+          "small",
+          "formula-note",
+          "min_score 为 0 时关闭拒答；FTS5 BM25 绝对分通常约 8–14，native 为 0–1",
+        ),
+      );
       const inject = card(
         "注入预算",
         String.raw`C_{target}=\min\left(B,\;K\cdot P\right)`,

@@ -37,7 +37,13 @@ def dispatch(operation, request):
         query = request.get('query')
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 500:
             raise ValueError('Enter a question of 1-500 characters')
-        return recall(query.strip(), limit=5, knowledge_only=True, use_task=False, goal='none')
+        raw_limit = request.get('limit', 5)
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or not 1 <= raw_limit <= 15:
+            raise ValueError('Query limit must be an integer between 1 and 15')
+        goal = request.get('goal', 'none')
+        if goal not in {'none', 'active'}:
+            raise ValueError('Query goal must be none or active')
+        return recall(query.strip(), limit=raw_limit, knowledge_only=True, use_task=False, goal=goal, explain=True)
     if operation == 'promote':
         if request.get('confirm_review') is not True:
             raise ValueError('Read and confirm the exact Draft before promotion')

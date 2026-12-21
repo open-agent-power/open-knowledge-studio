@@ -60,27 +60,83 @@
   position: absolute;
   top: 14px;
   right: 14px;
-  background: #fffffff2;
+  bottom: 56px;
+  width: min(440px, calc(100% - 28px));
+  background: #ffffff;
   border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 13px;
-  max-width: 320px;
+  border-radius: 9px;
+  box-shadow: 0 10px 28px rgba(37, 50, 72, 0.12);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+  z-index: 4;
+}
+.graph-detail[hidden] {
+  display: none;
+}
+.graph-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+.graph-detail-header strong {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.graph-detail-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.graph-detail-actions .soft {
+  margin-top: 0;
+  font-size: 11px;
+  padding: 3px 9px;
+  color: var(--ink);
+}
+.graph-detail-close {
+  margin-top: 0;
+  font-size: 20px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+.graph-detail-close:hover {
+  background: #f1f4f9;
+  color: var(--ink);
+}
+.graph-detail-meta {
+  display: block;
+}
+.discussion-history-body {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+  font-size: 13.5px;
   line-height: 1.8;
+  color: #243044;
 }
 .graph-detail p {
   margin: 5px 0;
-  font-size: 12px;
+  font-size: 13px;
 }
-.graph-detail code {
+.graph-detail code.graph-detail-path {
   display: block;
-  font-size: 9px;
+  font-size: 10px;
   color: var(--muted);
   overflow-wrap: anywhere;
-}
-.graph-detail button {
-  margin-top: 7px;
-  font-size: 10px;
-  color: var(--accent);
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
 }
 .legend {
   display: flex;
