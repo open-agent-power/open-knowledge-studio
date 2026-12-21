@@ -18,9 +18,6 @@ from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.markdown import Markdown
-from rich.panel import Panel
-from rich.table import Table
 
 from knowledge_studio import store
 from knowledge_studio.instance_cli import _instance_root
@@ -49,6 +46,8 @@ def wiki_list(
     if not pages:
         console.print("[dim]No wiki pages found.[/dim]")
         return
+
+    from rich.table import Table
 
     table = Table(show_header=True, header_style="bold cyan")
     table.add_column("Slug", style="dim", max_width=30)
@@ -83,6 +82,9 @@ def wiki_get(
     if not page:
         console.print(f"[red]Page not found: {slug}[/red]")
         raise typer.Exit(1)
+
+    from rich.markdown import Markdown
+    from rich.panel import Panel
 
     body = page.get("body", "")
     console.print(Panel(

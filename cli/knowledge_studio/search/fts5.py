@@ -36,6 +36,28 @@ _FTS5_OPERATORS = {"AND", "OR", "NOT", "NEAR"}
 
 # BM25 column weights: title 最重（5x），tags 次之（3x），body 基准（1x），code 轻（0.5x）
 _DEFAULT_WEIGHTS = {"title": 5.0, "body": 1.0, "tags": 3.0, "code_blocks": 0.5}
+_SCHEMA_VERSION = "node-v5"
+
+
+_RE_DATE_PREFIX = re.compile(r"^\d{6,8}[-_]+")
+
+
+def _slug_keywords(slug: str, title: str = "") -> str:
+    """Extract informative non-date tokens from slug when absent from title."""
+    cleaned = _RE_DATE_PREFIX.sub("", slug or "")
+    title_low = (title or "").lower()
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[-_/]+", cleaned):
+        tok = part.strip()
+        if len(tok) < 2 or tok.isdigit():
+            continue
+        low = tok.lower()
+        if low in seen or (title_low and low in title_low):
+            continue
+        seen.add(low)
+        out.append(tok)
+    return " ".join(out)
 
 
 def _check_fts5() -> bool:
@@ -198,7 +220,7 @@ class FTS5Backend:
             version = self._conn.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
-            if not version or version[0] != "node-v4":
+            if not version or version[0] != _SCHEMA_VERSION:
                 return False
             prior_engine = self._conn.execute(
                 "SELECT value FROM meta WHERE key='index_engine'"
@@ -232,7 +254,7 @@ class FTS5Backend:
             cur = self._conn.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
-            if cur and cur[0] not in {"node-v2", "node-v3", "node-v4"}:
+            if cur and cur[0] not in {"node-v2", "node-v3", "node-v4", _SCHEMA_VERSION}:
                 # 旧 schema（flat page-level），DROP 重建
                 self._conn.execute("DROP TABLE IF EXISTS wiki_fts")
                 self._conn.execute("DROP TABLE IF EXISTS pages")
@@ -258,11 +280,12 @@ class FTS5Backend:
             ):
                 if name not in columns:
                     self._conn.execute(f"ALTER TABLE pages ADD COLUMN {name} {definition}")
-            if not cur or cur[0] != "node-v4":
+            if not cur or cur[0] != _SCHEMA_VERSION:
                 # Derived state only: force a complete source refresh after migration.
                 self._conn.execute("DELETE FROM meta WHERE key='wiki_fingerprint'")
             self._conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', 'node-v4')"
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (_SCHEMA_VERSION,),
             )
             if self._use_fts5:
                 self._conn.execute(
@@ -333,8 +356,13 @@ class FTS5Backend:
             tags = page.get("tags", "")
             if isinstance(tags, list):
                 tags = " ".join(str(t) for t in tags)
+            else:
+                tags = str(tags or "")
+            slug_kw = _slug_keywords(slug, title)
+            if slug_kw:
+                tags = f"{tags} {slug_kw}".strip() if tags else slug_kw
 
-            front, md_body, code = _parse_md(f"{title}\n\n{body}")
+            front, md_body, code = _parse_md(body)
             abstract = _extract_abstract(md_body, page.get("abstract"))
             capability = " ".join(str(page.get(k) or "") for k in
                                   ("skill_id", "skill_description", "skill_category")) if page.get("artifact_kind") == "skill" else ""

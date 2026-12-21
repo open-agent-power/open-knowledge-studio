@@ -653,5 +653,5 @@ def register(app: typer.Typer) -> None:
     app; registering explicitly keeps the command tree identical to the
     pre-split CLI.
     """
-    app.command()(init)
-    app.command(name="skills-install")(skills_install)
+    app.command(rich_help_panel="Core Loop")(init)
+    app.command(name="skills-install", rich_help_panel="Collaboration & Advanced")(skills_install)

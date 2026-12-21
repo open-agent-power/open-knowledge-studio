@@ -9,12 +9,11 @@ import shlex
 
 import typer
 
-from . import daily_learning, daily_sources, store, tasks
-
 app = typer.Typer(help='Connect actual daily conversations and readings to Raw and pending knowledge.', no_args_is_help=True)
 
 
 def _wire_claude(root, workspace):
+    from . import store, tasks
     from .cli import _asset_source
     assets = _asset_source()
     if assets is None:
@@ -58,6 +57,7 @@ def connect(host: str = typer.Option(...), workspace: Path = typer.Option(...),
             transcript: Path | None = typer.Option(None), from_offset: int | None = typer.Option(None),
             label: str = typer.Option(''), learning: bool = typer.Option(True, '--learning/--no-learning'),
             claude_path: Path | None = typer.Option(None)):
+    from . import daily_sources, store, tasks
     root, workspace = path.resolve(), workspace.resolve()
     if not workspace.is_dir() or not all((root / x).is_dir() for x in ['raw', 'drafts', 'wiki']):
         raise typer.BadParameter('Existing workspace and knowledge base are required')
@@ -89,20 +89,24 @@ def connect(host: str = typer.Option(...), workspace: Path = typer.Option(...),
 
 @app.command('status')
 def status(path: Path = typer.Option(...)):
+    from . import daily_learning
     typer.echo(json.dumps(daily_learning.overview(path.resolve()), ensure_ascii=False, indent=2))
 
 
 @app.command('sync')
 def sync(path: Path = typer.Option(...)):
+    from . import daily_sources
     typer.echo(json.dumps(daily_sources.sync(path.resolve()), ensure_ascii=False, indent=2))
 
 
 @app.command('extract')
 def extract(path: Path = typer.Option(...)):
+    from . import daily_learning
     typer.echo(json.dumps(daily_learning.process_pending(path.resolve(), force=True), ensure_ascii=False, indent=2))
 
 
 @app.command('retry')
 def retry(entry_id: str, path: Path = typer.Option(...)):
     """Requeue the exact failed batch; completed decisions stay closed."""
+    from . import daily_learning
     typer.echo(json.dumps(daily_learning.retry(path.resolve(), entry_id), ensure_ascii=False))

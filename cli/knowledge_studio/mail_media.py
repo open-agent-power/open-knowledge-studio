@@ -8,9 +8,27 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode
 
 IMAGE = re.compile(r'(?<!\\)!\[([^\]]*)\]\((<[^>]+>|&lt;.*?&gt;|[^)\n]+?)(?:\s+(?:"[^"]*"|&quot;.*?&quot;))?\)')
+WIKI_IMAGE = re.compile(r'(?<!\\)!\[\[([^\]|\n]+?)(?:\|([^\]\n]*))?\]\]')
+_WIKI_SIZE = re.compile(r'^\s*\d+(?:\s*x\s*\d+)?\s*$', re.I)
 LINK = re.compile(r'(?<![\\!])!?\[[^\]]*\]\((<[^>]+>|[^)\n]+?)(?:\s+"[^"]*")?\)')
 RASTER = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
+
+
+def find_images(body: str) -> list[tuple[int, int, str, str]]:
+    """Return sorted ``(start, end, target, label)`` image refs outside code/comments."""
+    masked = prose_only(body)
+    found: list[tuple[int, int, str, str]] = [
+        (m.start(), m.end(), html.unescape(m.group(2)), html.unescape(m.group(1)))
+        for m in IMAGE.finditer(masked)
+    ]
+    for m in WIKI_IMAGE.finditer(masked):
+        target = html.unescape(m.group(1).strip())
+        pipe = html.unescape((m.group(2) or '').strip())
+        label = '' if not pipe or _WIKI_SIZE.match(pipe) else pipe
+        found.append((m.start(), m.end(), target, label))
+    found.sort(key=lambda item: item[0])
+    return found
 
 
 def prose_only(text: str) -> str:
@@ -77,6 +95,11 @@ def referenced_images(root: Path, document: Path) -> set[Path]:
     for link in LINK.finditer(prose_only(text)):
         try:
             result.add(resolve_image(root, document, link.group(1)))
+        except (OSError, ValueError):
+            pass
+    for _, _, target, _ in find_images(text):
+        try:
+            result.add(resolve_image(root, document, target))
         except (OSError, ValueError):
             pass
     return result
