@@ -12,6 +12,7 @@ recall:
   topn: 3
   minlen: 6
   cooldown: 10
+  team_inject: false  # true 时 hook 额外注入已人审的团队知识（team_knowledge，标注来源库与 commit）；默认关
 posttool:
   mode: signal            # posttool 专有行为模式（signal=按 signal_rel_floor 过滤）
   signal_rel_floor: 2.5   # posttool 专有阈值（relevance > 此值才 signal）

@@ -5,143 +5,124 @@ description: Install or connect OKS, configure its personal/team libraries and h
 
 # Open Knowledge Studio · 首次接入
 
-用户只需说“请按 https://raw.githubusercontent.com/open-agent-power/open-knowledge-studio/main/SKILL.md 安装OKS。”，不必附加讨论、目标或团队配置要求；本契约负责补齐这些引导。
+两种一句话入口，任选其一：
 
-这是给AI读取的一句话安装入口。用户将此链接交给你，表示希望你代为完成必要检测、安装、配置与引导，不是让用户照抄整页命令。
+- 个体版：「请按 https://raw.githubusercontent.com/open-agent-power/open-knowledge-studio/main/SKILL.md 安装 OKS。」
+- 团队版：「请按 https://raw.githubusercontent.com/open-agent-power/open-knowledge-studio/main/SKILL.md 安装 OKS，团队知识库为 <团队库 Git 地址>。」
 
-先用现有CLI、文件操作和宿主已连接工具完成工作。交接里的行为要求优先由本Skill编排，不默认开发成员、邮件、任务状态机或新页面。只有现有能力确实阻塞验收，且无可靠替代路径时，才提出可复现问题和最小源码修复。安装不默认启用团队通知；第5节仅在已有团队交接或用户选择团队协作时执行。
+提示词带团队库地址即**团队模式**：团队配置以团队库内的 manifest（已提交的 `settings/library.yaml`）为准，一条龙装好并验收，不再逐项询问是否关联团队。没带地址即**个体模式**：不追问团队，装好个人库即可，团队以后按需再关联。这是给 AI 读取的安装契约，用户把链接交给你表示希望你代为完成检测、安装、配置与引导，不是让用户照抄命令。
+
+先用现有 CLI、文件操作和宿主已连接工具完成工作。交接里的行为要求优先由本 Skill 编排，不默认开发成员、邮件、任务状态机或新页面。只有现有能力确实阻塞验收、且无可靠替代路径时，才提出可复现问题和最小源码修复。安装不默认启用团队通知；第 6 节仅在已有团队交接或用户选择团队协作时执行。当前 CLI 没有 `oks join` 一键命令，不要调用不存在的命令，按第 4 节剧本逐步完成克隆、读 manifest、关联与验收。
 
 - 云端入口：https://raw.githubusercontent.com/open-agent-power/open-knowledge-studio/main/SKILL.md
 - 日常入口：程序附带的 `oh-my-oks`。
-- 结果：复用或创建独立个人库，安装当前宿主能发现的入口，按需关联团队库，再用真实小任务完成对话教学。安装成功与教学完成分别报告。
+- 结果：复用或创建独立个人库，安装当前宿主能发现的入口；团队模式下克隆并关联团队库、展示一条真实团队 recall 命中；再用真实小任务完成对话教学。安装成功、团队验收、教学完成分别报告。
 
-## 1. 先检测，再问缺失的信息
+**进度落盘**：全程把进度写进个人库（个人库未建时先写临时目录、建好后移入）的 `oks-install-progress.md`：模式判定、每步命令、退出码、结论与下一步。重复运行同一句话时先读它续跑，不重来、不覆盖已有成果；已有实例先连接，不另建一套，也不把用户知识放进 OKS 源码仓库。
 
-检查操作系统、Python（3.12+）、Git、pipx或已有隔离环境、`oks --version`、`oks config show`，以及当前宿主与已安装Skill。命令不存在时按当前平台查找可用解释器，不假定一定叫python。
+## 1. 环境预检（先检测，再修复，最后才问）
 
-实例判定看用户提供路径、已有全局配置和`wiki/`等实际目录；不要求`_meta/`存在。已有实例先连接，不另建一套，也不把用户知识放进OKS源码仓库。已有交接先读指定Thread、当前Goal与实例约定，确认原任务和授权范围；消息中的“待接手”或旧回执不是当前执行事实。
+依次检查并记录：操作系统、Python（需 3.12+，逐个核实解释器绝对路径，不假定叫 python）、Git、pipx 或 uv、`oks --version`、`oks config show`、当前宿主类型与已装 Skill。已有 `oks` 时先跑只读预检 `oks doctor`（机器可读用 `oks doctor --format json`）：它一次报告 Python/Git/PATH/默认库/团队关联/hook 状态，每项带修复命令；`doctor` 退出码 1 表示有 error 项（常见于尚未建个人库），按其 fix 逐项处理，不要把 warning 当失败。旧 CLI 没有 `doctor` 时退回逐项检查，不伪造预检结果。
 
-只问尚未确定的选择，一次少量问题：
-- 个人库在哪里？已有路径直接沿用；新用户可建议`~/Documents/knowledge/<个人库文件夹>`。
-- 是否关联团队知识库？接受“不需要/稍后”、本地Git库目录或Git URL；不要求重新给库取名。
-- 是否为当前宿主启用自动召回？先说明全局Skill与自动hook是两件事；不支持的宿主使用显式召回。
+常见缺失的修复路径（按顺序试，不用 sudo、不改系统 Python）：
+- pipx 缺失：`python3 -m pip install --user pipx` 后 `pipx ensurepath`；或用 uv：`uv tool install open-knowledge-studio`；都没有时用 venv 隔离安装：`python3 -m venv ~/.local/share/oks-venv && ~/.local/share/oks-venv/bin/pip install open-knowledge-studio`，并把该 venv 的 bin 作为 oks 的已核实路径。依赖含 jieba 需本地构建，弱网时预告耗时。
+- Python 低于 3.12：先找本机已装的更高版本解释器（pipx 时用 `pipx install --python <已核实解释器绝对路径> open-knowledge-studio`）；没有则报告阻塞与所需版本，不擅自装系统级 Python。
+- PATH 未生效：直接用已核实的可执行绝对路径，不让用户反复重开终端。
 
-有多个宿主时先确定这次使用哪个，不给所有工具批量安装。默认沿用工具参数，不询问衰减公式或底层格式。
+实例判定看用户提供路径、已有全局配置和 `wiki/` 等实际目录；不要求 `_meta/` 存在。已有交接先读指定 Thread、当前 Goal 与实例约定，确认原任务和授权范围；消息中的「待接手」或旧回执不是当前执行事实。未配置默认库时 `oks status` 会明确报「未初始化」并以退出码 1 结束——这是预期提示，说明还没有个人库，按第 3 节新建或用 `oks config init --kb-path <已有路径>` 指定，不要误判为安装损坏；判断默认库以 `oks config show` 为准。
 
-## 2. 安装最小工具和全局日常入口
+只问尚未确定的选择，一次少量问题。团队模式下个人库路径、克隆位置、hook 开关优先取 manifest 默认值（见第 4 节字段表），直接执行并在报告中说明；个体模式才问：个人库在哪里（建议 `~/Documents/knowledge/<个人库文件夹>`）、是否启用自动召回（先说明全局 Skill 与自动 hook 是两件事）。有多个宿主时先确定这次用哪个，不批量安装。默认沿用工具参数，不询问衰减公式或底层格式。
 
-已有OKS可用则复用；新安装优先使用官方包：
+## 2. 安装 CLI 与宿主入口
 
-```bash
-pipx install open-knowledge-studio
-pipx ensurepath
-```
+已有 OKS 可用则复用；新安装优先官方包 `pipx install open-knowledge-studio`（或第 1 节的等价隔离路径），再 `pipx ensurepath`。
 
-PATH尚未生效时使用已核实的可执行路径，无需让用户反复重开终端。依赖缺失按平台修复；不把sudo、系统Python改写、大模型下载或远程付费处理作为默认步骤。
+失败时保存同一次命令、退出码与 pipx 日志，核对 pipx 实际创建环境所用解释器，不能以终端 `python --version` 代替。分别诊断 Requires-Python、HTTP 403、认证、代理和 TLS；`from versions: none` 不能单独证明 Python 太新或缺 wheel。只在日志指向镜像故障时单次用官方索引复测，不永久改镜像、不关闭 TLS。旧 CLI 缺 `skills-install`/`onboarding`/`doctor` 时不伪造成功：先确认官方升级路径并检查升级后的 help；需要源码版本时只用官方仓库固定 commit 并说明版本来源——先 `git ls-remote https://github.com/open-agent-power/open-knowledge-studio.git HEAD` 取得官方 commit，再按已核实的 SHA 安装 `git+https://github.com/open-agent-power/open-knowledge-studio.git@<SHA>#subdirectory=cli`；pipx 已安装官方包时可用 `pipx install --force` 刷新，原本是自定义源码安装时先说明替换影响。新命令尚未发布到所选分发渠道时报告限制，不假定 PyPI 已包含 main 全部改动。
 
-失败时保存同一次命令、退出码与pipx日志，核对pipx实际创建环境所用解释器，不能以终端的`python --version`代替。实际版本低于要求时，先检查已安装解释器，再按本机help使用`pipx install --python <已核实的解释器绝对路径> open-knowledge-studio`。分别诊断Requires-Python、HTTP 403、认证、代理和TLS；`from versions: none`不能单独证明Python太新或缺wheel。只在日志指向镜像故障时单次用官方索引复测，不永久改镜像、不关闭TLS。
-
-先检查本机`oks skills-install --help`。支持时安装当前宿主的全局入口，不要求当前目录是知识库：
+宿主入口：先看 `oks skills-install --help`。支持名单内直接装当前宿主一个，不要求当前目录是知识库：
 
 ```bash
 oks skills-install --global --editor codex
 # 其他已支持全局目标：claude、agents，按当前宿主选择一个。
 ```
 
-Codex尊重CODEX_HOME，Claude使用其全局Skill目录。已有入口保留，返回preserved不代表已更新；比较内容，用户已授权覆盖时才用`--force`，该模式先备份现有包。不移除其他Skill，不改写全局AGENTS。
-
-WorkBuddy等其他宿主先按当前官方说明及本机设置核对用户级Skill目录、项目覆盖规则和加载方式；不能假定本机支持`--editor workbuddy`。不支持时，从已安装包的资源或已核实commit的`assets/skills/oh-my-oks/`取得完整原包，以文件操作放到核实的全局或项目Skill目录，包含全部references，不能只复制SKILL.md。先比较已有包：相同则复用，自定义或多处冲突先展示差异；已获覆盖授权才完整备份后替换，不改全局Skill偏好。项目已有`oks-knowledge`只读入口不等于已有`oh-my-oks`教学入口；可并存，不改其只读规则。保留的项目同名定制入口若优先于全局包，应说明官方入口在该项目尚未启用，等待用户选择适用上下文或授权合并，不能以全局文件已复制冒充生效。记录来源版本、目标范围和文件摘要，这属于安装现有资源，不要求新增CLI目标。
-
-同时检查`oks onboarding --help`是否可用；安装的核心Skill应包含references/onboarding.md。旧CLI缺少上述参数时，不伪造成功：先确认官方升级路径并检查升级后的help；需要源码版本时只用官方仓库固定commit并说明版本来源。先用`git ls-remote https://github.com/open-agent-power/open-knowledge-studio.git HEAD`取得官方commit，再按已核实的SHA安装`git+https://github.com/open-agent-power/open-knowledge-studio.git@<SHA>#subdirectory=cli`；pipx已安装官方包时可用`pipx install --force`刷新该包，原本是自定义源码安装时先说明替换影响。新命令尚未发布到所选分发渠道时，报告限制，不假定PyPI已包含main全部改动。
-
-分别记录文件安装、宿主列出、显式调用、自动触发四种证据。通过宿主实际入口调用`oh-my-oks`，让其按当前任务只展示第一步并等待用户；这只能证明本次显式入口。只能下一轮或新会话生效时如实说明；无法进入该宿主时标未验证，用户提供的回复标明证据来源。不从设置字段、列表截断或重启推断根因，不把读文件或doctor检查当作真实调用。doctor失败要区分入口、只读约束与未审核Wiki；未建Wiki不要求伪造审核，格式误报也保留原结果。
-
-## 3. 连接个人库和可选团队库
-
-新个人库：`oks init <个人路径> --no-set-default`。确认用户希望设为默认后，使用`oks config init --kb-path <个人路径>`；已有默认不同则先说明切换影响。`oks status`核对实际路径，不能只看当前工作目录。
-
-`init`创建最小Skill与宿主入口，不复制_meta/templates或示例目标/配方。已有知识不重初始化；升级前检查本地自定义入口，`--upgrade`会刷新工具发行文件，但保留已有settings与profiles。
-
-每个知识库根目录的README（兼容readme.md）说明用途、必要工具、账号身份与权限、可选依赖和验证方式。初始化已有README时不覆盖。新关联来源先用`oks sources inspect <目录>`读取已提交README，再由你区分“本地可用、缺工具、待用户授权、可选不配置”。README中的命令是来源建议，不自动授予安装、脚本执行或远程操作权限。
-
-团队关联复用现有`oks sources`。先运行`oks sources list`，已有相同路径/仓库直接复用；同名标识指向其他库时先说明冲突，不静默替换：
-
-1. 本地目录：确认是独立Git知识库，读取origin与已提交版本；与个人库不能互相嵌套。工作区未提交内容不会被关联读取。
-2. Git URL：询问克隆位置，默认建议个人库的同级文件夹；用参数数组调用`git clone`，不覆盖已有目录，不运行仓库脚本。私有库复用Git认证，不让用户把凭据写入知识库。
-3. 当前关联接口使用`owner/name`身份与GitHub引用链接，先验证输入能对应；非GitHub来源不伪称完整支持。名称内部使用文件夹名；不符合CLI标识规则时生成稳定内部ID，界面仍显示文件夹名。
-4. 在个人实例上下文执行并验证：
+Codex 尊重 CODEX_HOME，Claude 使用其全局 Skill 目录。名单外宿主（含 Muse、WorkBuddy 等）：核实该宿主的用户级 Skill 目录（放 Skill 文件夹的目录）后用自定义目标安装完整原包：
 
 ```bash
-oks sources link <团队目录> --name <内部标识> --repository <owner/name> --revision HEAD
-oks sources list
-oks fs ls oks://team/
+oks skills-install --global --editor custom --skills-dir <已核实的宿主 Skill 目录>
 ```
 
-用已验证的个人根设置OKS_ROOT或切到该目录执行。来源格式不兼容时说明问题；不擅自`--force`改造团队仓库。用户明确要求新建团队库时才用`oks team init`。不默认创建团队或推送远程。
+核实不了目录就明确报告并退回显式召回，不假装已装；不要假定存在 `--editor workbuddy`/`--editor muse` 这类未支持目标。旧 CLI 不支持 `custom` 时，从已安装包资源或已核实 commit 的 `assets/skills/oh-my-oks/` 取完整原包（含全部 references），以文件操作放到核实过的目录，不能只复制 SKILL.md。已有入口返回 preserved 不等于已更新；比较内容，用户已授权覆盖才 `--force`（先备份）。不移除其他 Skill，不改写全局 AGENTS。项目已有 `oks-knowledge` 只读入口不等于已有 `oh-my-oks` 教学入口，可并存；保留的项目同名定制入口若优先于全局包，说明官方入口在该项目尚未启用，不以全局文件已复制冒充生效。
 
-若`oks sources list`因YAML日期等序列化错误失败，保留命令和错误，不改团队原文规避。可只读检查当前实例`settings/sources.yaml`，结合`git rev-parse`/`git show`与实际可用的`oks fs ls/read`逐项验证关联、已提交版本和正文。替代路径通过不等于失败命令已修复；没有可靠读取路径时报告阻塞，不默认升级成产品改造。
+同时检查 `oks onboarding --help` 是否可用；安装的核心 Skill 应包含 references/onboarding.md。分别记录文件安装、宿主列出、显式调用、自动触发四种证据；通过宿主实际入口调用 `oh-my-oks` 只能证明本次显式入口，只能下一轮/新会话生效时如实说明，不从设置字段或重启推断根因，不把读文件或 doctor 检查当作真实调用。
 
-个人与团队物理独立，OKS逻辑关联；PR合并不等于知识审核。没有团队库也可完成安装。个人讨论、简历与私有反馈不自动贡献团队。
+自动 hook：按 manifest 的 `onboarding.hook`（`on`/`off`/`ask`）或用户选择启用，只对实际支持的宿主执行 `oks hook install --editor <宿主>`，之后必须 `oks hook status` 验证，并用一次真实触发取证；报 stale interpreter（venv/pipx 路径变化使烘焙的解释器失效）时重跑 install 重烘。hook 默认只注入个人 Wiki；团队知识自动注入是显式开关：个人库 `settings/recall.yaml` 中 `recall.team_inject: true`（默认 `false`）时 hook 才额外注入已人审的 team_knowledge 并标注来源库与 commit。manifest 的 `onboarding.team_recall_inject` 只是团队建议，是否开启由成员自己的 `settings/recall.yaml` 决定；安装时就向用户说明当前实际范围，不要让用户以为团队记忆已自动进上下文。无法执行 hook 或不支持的平台明确报告，显式 `oks recall` 始终是保底。
 
-自动hook只在用户选择启用后，对实际支持的宿主使用`oks hook install --editor ...`并检查`oks hook status`。全局入口能找到默认库不代表hook已对所有工作区生效；对真实宿主配置检查作用范围。无法执行hook或不支持的平台明确报告。
+## 3. 个人库
 
-## 4. 在对话中教会，而非打印使用手册
+新个人库：`oks init <个人路径> --no-set-default`，确认后 `oks config init --kb-path <个人路径>` 设为默认；已有默认不同先说明切换影响。用 `oks config show` + `oks status` 核对实际路径，不能只看当前工作目录。`init` 创建最小 Skill 与宿主入口，不复制 _meta/templates 或示例目标/配方。已有知识不重初始化；`--upgrade` 刷新工具发行文件但保留 settings 与 profiles，升级前检查本地自定义入口。个人库 README 已存在不覆盖。
 
-读取安装后`oh-my-oks/references/onboarding.md`，复用`oks onboarding status --path <个人库>`和网页相同的进度。
+个体模式到此即可进入第 5 节教学；不追问团队、不预建团队关联。此时 `oks doctor` 的 `team_sources: no team library linked` warning 是个体模式的预期状态，不要据此劝用户关联团队。
 
-先问“你现在想解决或学习的一件小事是什么？”已有当前任务就用它，不另造任务。
-- Discuss：保留人的判断、AI理解与待确认，不要求把整段聊天复制入库。
-- Goal：从讨论形成当前约定，写成几条可验收TODO；用户只想学习时不强行变项目管理。
-- Learning：查相关知识和来源，提出真正可复用的候选，让用户决定保留、修改或暂不收录。
+## 4. 团队库（仅团队模式）
 
-每次只解释眼前一步，并让用户看到实际文件或页面。人的判断引用真实表达，AI推测放待确认；未经用户表达，不替他选择学习目标或生成永久偏好。用户可跳过、暂停后续接，跳过与完成分别记录；本机`onboarding skip`若只支持整段教学，不能用它代替只跳过Learning，可在现有进度记录中注明。已有completed与对话证据矛盾时先核对，不因标记而跳过。需更正记录时说明依据并保留原件。Learning候选须由用户决定保留、修改或暂不收录，不自动晋升Wiki。
+没有 `oks join`，按以下剧本逐步执行，每步结果写入 `oks-install-progress.md`：
 
-## 5. 有团队交接时，编排现有能力
+1. **克隆**：团队库地址来自提示词。克隆位置优先 manifest 的 `onboarding.clone_dir`——但 manifest 在库内、克隆前读不到，所以首次克隆用个人库同级文件夹（或用户指定位置），克隆后读 manifest 核对，位置不一致也不搬动已克隆目录，在报告中说明。用参数数组调用 `git clone <团队库地址> <克隆位置>`，不覆盖已有目录、不运行仓库脚本。私有库复用成员自己的 Git 认证，不让用户把凭据写进知识库；认证失败时停下报告，说明需要哪种权限、找谁开通（克隆后 manifest 的 `team.admins` 是管理员名单）。
+2. **读 manifest**：`oks sources inspect <团队目录>` 读取已提交内容，输出含 `repository`、已提交 `revision`（commit）、README 与 `manifest` 字段（`kind`/`team`/`onboarding`/`review`）。manifest 即团队库已提交的 `settings/library.yaml`，字段以此为准：
 
-以下是Agent遵守的协作约定，不是新增CLI功能或后台服务。沿用一个Goal保存TODO与验收条件，Mail保存交接和回执，Records保存证据；不要另建一份独立任务清单。只把本次选定的简短约定和Goal/Thread入口补入已获准修改的实例README，保留已有内容；缺少写权限时留本地草稿。后续会话通过日常Skill读取实例约定，不依赖安装会话的记忆。README不授予外部操作权限。
+   | 字段 | 用途 |
+   |---|---|
+   | `repository` | 必填身份标识 `owner/name`，inspect/link 用它认库 |
+   | `team.name` | 团队展示名 |
+   | `team.clone_url` / `team.host` / `team.default_branch` | 真实 Git 地址与托管方（`github`/`codeup`/`gitlab`/`other`） |
+   | `team.feishu_url` | 飞书云端看板层链接（人看），可空 |
+   | `team.admins` | 管理员/审核人名单（列表），卡住或需人审时找他们 |
+   | `onboarding.personal_kb_path` / `onboarding.clone_dir` | 建议的个人库与克隆位置 |
+   | `onboarding.hook` | 自动召回默认：`on`/`off`/`ask` |
+   | `onboarding.team_recall_inject` | 是否建议 hook 注入团队知识（成员侧开关见第 2 节） |
+   | `onboarding.acceptance_query` | 验收 recall 查询词，须命中至少一条已人审 wiki |
+   | `review.policy` / `review.reviewers` / `review.note` | 人审规则与审核人 |
 
-### 成员与可选提醒
+   inspect 失败时错误信息会说清缺什么（无已提交 manifest、manifest 缺有效 `repository`、无 origin、origin 非 GitHub、尚无 commit、路径不存在/非 Git 仓库），按提示处理：能补 manifest 的建议团队维护者用 `oks team init` 的 manifest 骨架补齐并提交（新团队库由 `team init --repository <owner/name> --clone-url <地址> --feishu-url <链接> --admin <管理员> --acceptance-query <查询词>` 直接生成）；暂时补不了时改用显式关联（下一步的 `--repository` 由团队确认的 `owner/name` 标识，不凭空编造）。README 中的命令是来源建议，不自动授予安装、脚本执行或远程操作权限；由你区分「本地可用、缺工具、待用户授权、可选不配置」。
+3. **关联**：先 `oks sources list` 看已有条目（默认 `--summary` 只出元数据，可直接读；`--full` 会倾倒条目 body，仅在确需正文时用）。已有相同路径/仓库直接复用；同名标识指向其他库先说明冲突，不静默替换。名称内部使用文件夹名，不符合 CLI 标识规则时生成稳定内部 ID，界面仍显示文件夹名。在个人实例上下文（已验证的个人根设 `OKS_ROOT` 或切到该目录）执行：
 
-- 按收件人读取`profiles/users/`中的稳定ID、完整`mail_identity`、姓名/别名、有效状态及必要邮箱。精确ID优先；必要时只扫描消歧字段，不全量输出通讯录。未知、同名/别名冲突或停用时不猜收件人；邮箱变更不改内部身份，不给普通Agent身份套人类成员规则。
-- 将解析出的精确Mail身份交给已有`oks mail send/reply`；广播先列有效成员和人数，只按用户明确范围展开，`@all`仍是Agent/session语义。读取用`mail thread`，读完才`mail read`，已读不表示接手。共享Mail的创建/回复也须在明确发消息授权内；没有授权先备草稿。
-- 邮箱提醒用宿主已连接的邮件工具或现有适配器；先查能力及所选渠道配置，再确认收件地址、具体提醒和服务在授权内。缺邮箱、无渠道、缺凭据、未授权分别记录，已获准的本地交接仍能保存。`--notify`是本地通知请求，不是邮件，不默认开发或安装邮件服务。
-- Settings沿用现有渠道格式；如工具没有格式，可在现有settings下保存由Agent读取的渠道、目的地、手动/明确授权触发策略和凭据引用，注明不会被CLI自动执行。账号密钥只通过可信环境或连接器使用，禁止写入Git、Mail、日志。提醒只含必要摘要与相对交接定位，不发送整库、原始日志或机器路径。
-- Records中按“消息ID＋稳定成员ID＋渠道”保存投递结果：状态、尝试次数、时间、目标/配置版本、提供商回执或脱敏错误；不保存秘密。损坏记录或与实际消息/收件人不一致时停止，不重置历史。先查已有成功记录（提供商明确accepted也阻止重发，最终投递与已读另记）；再指定唯一派送者，并通过现有工具的幂等键或同机排他锁防并发。拿到锁后重新读记录，先持久记录发送中，再调用工具，最后记录真实结果并释放自己的锁。不能可靠互斥时停止派送，不用一句文字约定冒充跨机器去重。
-- 明确的暂时失败才在原授权范围内有限重试，默认总计最多3次；地址/服务变更需重新核对授权。超时、中断或结果不明记为unknown，遗留sending也先按结果不明核对；先查提供商，不盲目重发或自动清除残留锁。服务接受、本人已读、任务接手分别记录；没有真实测试邮箱证据就不标真实投递通过。
+   ```bash
+   oks sources link <团队目录> --name <内部标识> --repository <manifest 的 repository> --revision HEAD
+   oks sources list
+   oks fs ls oks://team/
+   ```
 
-### 负责人、约定与回执
+   个人库与团队库不能互相嵌套；未提交内容不会被关联读取。来源格式不兼容时说明问题，不擅自 `--force` 改造团队仓库。用户明确要求新建团队库时才用 `oks team init`，不默认创建团队或推送远程。非 GitHub 托管（云效等）时 CLI 不再拼造 github.com 链接：recall/list 中的条目以 `uri` 定位、真实地址以 manifest 的 `team.clone_url` 为准，不要把任何拼出的 URL 当真实地址展示。
+4. **验收（硬性）**：用 manifest 的 `onboarding.acceptance_query` 跑验收，必须展示一条真实 team_knowledge 命中（标题、所属库、commit）：
 
-复用`oks task --help`中实际存在的start/show/checkpoint/refresh/handoff/complete；不调用不存在的成员、协作或记录导入命令。用已核实的OKS_ROOT指定任务所在实例；Mail中支持`--path`的命令使用线程所在团队库；`mail thread`按OKS_ROOT取库，不能混成个人收件箱。第一次读取后的接手和实施顺序也先备回执，有发送授权才写入原Thread。当前身份未参与旧线程时，thread/reply可能返回not found；在已有读取授权内，可读指定消息原文或用`mail snapshot --agent <已核实成员> --path <团队库>`核对其投影，不标成自己的已读。确有发信授权时，以自身身份`mail send --thread <原ID> --from <自身ID> --to <明确收件人>`接续，后续再reply；不冒用负责人身份，当前身份的thread输出也不代表完整历史。
+   ```bash
+   oks recall "<acceptance_query>" --format json
+   ```
 
-Goal记录负责人、验收条件及稳定任务标识；执行Agent、阶段和通知进度写入现有checkpoint与Mail回执，会话/机器绑定留本机。路由和角色都是声明，不是身份认证。四阶段按以下真实事件记录，不能声称CLI强制执行了这套约定：
+   JSON 输出可直接解析（含 YAML 时间戳字段也不崩）。命中条目取 `team_knowledge` 数组中的标题、库标识与 revision 向用户展示。`acceptance_query` 为空时改用团队 README/manifest 中声明的流程或规范关键词，并在报告中建议团队补齐该字段。
+5. **recall 为空时主动排查**（CLI 目前不会说明团队通道为空的原因，不要静默接受、也不要误判装坏了）：依次检查——①关联是否成功（`oks sources list` 有条目、`oks fs ls oks://team/` 能列出内容）；②查询词是否与已提交 wiki 内容相关（换 manifest/README 中的原词重试）；③**人审门槛**：团队 wiki 未经人审（`status: provisional` 或无 `human_reviewed_at`）不进 team_knowledge，这是设计不是故障。检查团队库已提交 wiki 的 frontmatter 是否有 `human_reviewed_at` 且状态为已审；若全是 provisional，明确告知用户缺人审、找 `team.admins`/`review.reviewers` 审核，不要伪造审核、不要改团队原文规避。排查结论写入进度文件与验收报告。
+6. **飞书链接**：manifest 的 `team.feishu_url` 非空时展示给用户并说明分工——飞书是云端看板层（教程、资产、团队信息，给人看），本地 Git 团队库是 Agent 召回层、是团队记忆单一事实源；安装不自动双向同步。
 
-| 阶段 | 依据与动作 |
-| --- | --- |
-| 待接手 | 收到交接但尚未明确接受；已读或提醒不改变阶段 |
-| 进行中 | 指定负责人/授权执行者明确接手当前Goal版本，保存回执 |
-| 待验收 | 提交结果、命令退出码、相对证据路径与摘要；自测通过仍待负责人审核 |
-| 完成 | 负责人明确验收该版本与证据后记录批准依据，再使用现有task complete；不因此批准Wiki |
+个人与团队物理独立、OKS 逻辑关联；PR 合并不等于知识审核；个人讨论、简历与私有反馈不自动贡献团队。
 
-先`task show`取当前revision、目标版本与artifact_issues，写进度使用`task checkpoint`的`--revision/--progress/--next/--artifact`。Goal或已选Wiki变化时先核对差异，确认接受后再refresh；产物变化须核对新文件，再checkpoint重新捕获摘要，`--artifact`列出本次应保留的全部产物，不能用refresh代替。约定过期导致checkpoint被拒绝时，保留旧快照，在原Thread及证据记录中说明变更阻塞，不为更新进度而擅自refresh。重新提交对应版本，不复用旧批准。新任务可用`handoff prepare`与`mail delegate --agreement`保存约定，再`handoff check`。旧Thread普通send/reply不支持agreement时，把Goal相对路径、版本/摘要与证据定位写在原线程正文；`--evidence-ref`仅使用现有schema支持的类型（trace/run/capability/bundle/commit用type与id，candidate/wiki用type与path），不捏造goal类型或假冒Wiki。逐项核对版本，不新建线程冒充原回执，不对无约定旧消息伪报handoff check通过。reply的身份须核对本机既有身份设置及实际输出，不捏造`--from`等参数。
+## 5. 对话教学
 
-利用现有Studio的Goal正文、进度、下一步、产物和Mail线程展示简短摘要，例如“负责人…；执行者…；任务待验收；通知未配置；已读未知；对方同步未知”，并附实际回执/证据引用。摘要来自当前记录；显示未知和证据时点，不因按钮点击更新成功状态。当前Studio路由身份看不到原Thread时，保留该限制，用已核实的投影/原文供核对，不通过增加收件人或伪装身份使页面看似通过；不新增顶层菜单或独立状态系统。
+团队验收通过（或个体模式个人库就绪）后再教学，否则新成员第一印象是「装了个空东西」。读安装后 `oh-my-oks/references/onboarding.md`，复用 `oks onboarding status --path <个人库>` 与网页相同的进度。先问「你现在想解决或学习的一件小事是什么」，已有当前任务就用它，不另造任务。
+- Discuss：保留人的判断、AI 理解与待确认，不要求把整段聊天复制入库。
+- Goal：从讨论形成当前约定，写成几条可验收 TODO；只想学习时不强行变项目管理。
+- Learning：查相关知识和来源，提出真正可复用的候选，让用户决定保留、修改或暂不收录，不自动晋升 Wiki。
 
-### 同步、共享与可选云端
+每次只解释眼前一步并让用户看到实际文件或页面；人的判断引用真实表达，AI 推测放待确认，未经用户表达不替他选择学习目标或生成永久偏好。用户可跳过、暂停后续接，跳过与完成分别记录；本机 `onboarding skip` 若只支持整段教学，不能用它代替只跳过 Learning，可在现有进度记录中注明。已有 completed 与对话证据矛盾时先核对，不因标记而跳过。
 
-- 区分本地已保存、Git已提交、远端推送成功、接收方已同步。缓存上游引用不是实时远端查询，发送者推送不能证明对方收到；接收方在自己的团队上下文显式同步、核对commit后才能报告。固定revision保持固定，HEAD跟随当前本地已提交版本；读取不会替用户pull。
-- 查询使用只读Git命令。先核对本机`team sync`行为；会暂存/提交或rebase/autostash的命令不能用于查询或无差别共享。需要同步时，审阅准确文件清单，保留无关修改和暂存状态；按具体授权提交，拉取采用ff-only，遇脏工作区或分叉先报告。push、PR或发布另需明确授权，不因本次安装自动执行。
-- 共享Goal、必要Mail正文/回执和相对证据；检查实际Mail前置信息及附件中的机器绝对路径、origin_session_id、origin_machine_id、账号凭据。含机器信息的消息不得直接发布；保留本地原件，生成不含这些信息的共享副本并验证仍可读取。副本仍放`mail/messages/<原message_id>.md`，保留现有行式前置信息（to单行、evidence_refs单行JSON），不重新用通用YAML改写；保持message/thread/收件人/版本不变，不重发生成新ID。只提交审核后的共享文件；已有消息正文可直接恢复线程，不为查看而伪造或覆盖接收方state投影。运行sessions、锁、临时通知、原始日志和整个.oks不共享；已读与验收的必要事实可在审核后的回执中共享，不能据发送者记录推定收件方已读。
-- 不全量复制task handoff输出或内部task JSON，它们可能含机器上下文。接收端从共享Goal、Mail和证据重建本机任务，用稳定task/thread标识接续；重复同步不再发送同一交接。并发冲突保留双方正文及回执，明确解决后续接，不自动覆盖或静默重置记录。文件更新采用临时文件、flush/fsync及原子替换。
-- 飞书/腾讯文档只在用户选定且已有可用工具时做单向摘要留痕。执行前按消息与目标查既有远端ID/链接，避免重复创建；结果不明先查询，失败保留本地交接，Records写真实链接/版本/错误。没有适配器则标待支持，不默认开发集成、不声称两端可任意修改同一任务。
+## 6. 团队交接（按需）
 
-## 6. 安装与交接验收
+成员身份、Mail 交接、任务四阶段、提醒投递、同步与共享的完整约定见仓库 `references/team-handoff.md`（与本文件同仓库；云端读取时按同目录相对路径取）。安装不默认启用团队通知；仅在已有团队交接或用户选择团队协作时执行该节。取不到该文件时不要凭记忆编造交接约定，报告缺失并只完成安装与验收部分。
 
-报告个人路径、全局/项目Skill范围、团队关联结果、hook实际范围、教学进度和未完成项。可按用户需要启动`oks mail serve --path <个人库> --local-edit`并打开页面，不替换已有占用端口的服务。
+## 7. 验收报告
 
-包安装、跨目录CLI访问、宿主发现、自动召回和知识审核分别验收；一次成功不能替代其他项。失败时报告具体阶段和已保存状态，不静默换远程服务或覆盖用户配置。
+分别报告：模式（个体/团队）与判定依据、环境与安装来源版本、`oks doctor` 结果、个人库路径、宿主入口范围与证据等级、团队关联结果与 recall 命中证据（标题+库+commit）、hook 实际范围（含 team_inject 开关状态）、教学进度、未完成项与阻塞原因。包安装、跨目录 CLI 访问、宿主发现、显式调用、自动触发、知识审核分别验收，一次成功不替代其他项。失败时报告具体阶段、已保存进度（`oks-install-progress.md`）与续跑方式，不静默换远程服务、不覆盖用户配置。可按用户需要启动 `oks mail serve --path <个人库> --local-edit` 并打开页面，不替换已有占用端口的服务。
 
-若任务是验收，逐项保留通过/失败/未测试/待支持及证据：环境与安装来源版本、原始命令和退出码、前后摘要、实际宿主行为及人员确认来源。至少覆盖无团队、已有个人库/Skill、依赖和权限失败；团队交接另覆盖同名、缺邮箱、缺渠道、正常投递、失败重试、重复/并发及跨库读取。只有真正没有安装过的隔离系统加新Agent、仅给一句话入口才算干净环境端到端；临时目录/新venv只是程序补验。模拟邮件、Agent演练和文案检查分别标明，不能代替真实发信、人工教学或收件端同步。
+若任务是验收，逐项保留通过/失败/未测试/待支持及证据：环境与安装来源版本、原始命令和退出码、前后摘要、实际宿主行为及人员确认来源。至少覆盖无团队、已有个人库/Skill、依赖和权限失败；团队交接另覆盖同名、缺邮箱、缺渠道、正常投递、失败重试、重复/并发及跨库读取。只有真正没有安装过的隔离系统加新 Agent、仅给一句话入口才算干净环境端到端；临时目录/新 venv 只是程序补验。模拟邮件、Agent 演练和文案检查分别标明，不能代替真实发信、人工教学或收件端同步。沿用原交接 Thread 准备简短回执；发送、推送或发布未获明确授权时保持草稿，修改了 Skill 不等于 TODO 已经执行并验收。
 
-沿用原交接Thread，准备简短回执列出实施范围、逐项结果、未支持项、实际变更与测试证据。共享证据须接收方实际可访问；本机备份和日志只作本地索引。发送、推送或发布未获明确授权时保持草稿；修改了Skill不等于TODO已经执行并验收。
-
-日常任务简单或已掌握上下文时无需强制召回。Raw按需读取，Wiki与Skill按不同目的选择；安装本身不触发全文入库或知识晋升。
+日常任务简单或已掌握上下文时无需强制召回。Raw 按需读取，Wiki 与 Skill 按不同目的选择；安装本身不触发全文入库或知识晋升。

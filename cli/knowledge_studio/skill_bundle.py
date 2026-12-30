@@ -10,16 +10,29 @@ from . import store, tasks
 CORE = "oh-my-oks"
 
 
-def install_global(base, editor, *, overwrite=False):
-    """Install only the core entry, without needing or modifying a KB."""
+def install_global(base, editor, *, overwrite=False, skills_dir=None):
+    """Install only the core entry, without needing or modifying a KB.
+
+    Hosts without a known global directory (e.g. Muse) use
+    editor="custom" with an explicit skills_dir — the directory that
+    contains skill folders, verified by the caller against that host's
+    documentation. We never guess another product's install path.
+    """
     import os
     import shutil
 
     hosts = {"codex": ".codex", "claude": ".claude", "agents": ".agents"}
-    if editor not in hosts:
-        raise ValueError("Global installation supports codex, claude or agents; use the actual host's documented Skill directory for other hosts")
     home = Path.home()
-    host = (Path(os.environ["CODEX_HOME"]).expanduser() if editor == "codex" and os.environ.get("CODEX_HOME") else home / hosts[editor]).resolve()
+    if editor == "custom":
+        if not skills_dir:
+            raise ValueError("editor 'custom' needs skills_dir: the host's verified Skill directory")
+        host = Path(skills_dir).expanduser().resolve().parent
+    elif editor in hosts:
+        if skills_dir:
+            raise ValueError("skills_dir is only for editor 'custom'")
+        host = (Path(os.environ["CODEX_HOME"]).expanduser() if editor == "codex" and os.environ.get("CODEX_HOME") else home / hosts[editor]).resolve()
+    else:
+        raise ValueError("Global installation supports codex, claude, agents, or custom with --skills-dir <verified host Skill directory>")
     source = Path(base) / "skills" / CORE
     if not (source / "SKILL.md").is_file():
         raise ValueError("Bundled oh-my-oks is missing")

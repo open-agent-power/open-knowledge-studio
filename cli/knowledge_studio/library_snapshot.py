@@ -47,9 +47,23 @@ def unified_snapshot(path, revision, repository, name, *, approved_only=False, t
     if "settings/library.yaml" in tree:
         manifest_oid = _require_regular_blob(tree, "settings/library.yaml")
         manifest = yaml.safe_load(_blobs_by_oid(path, [manifest_oid])[manifest_oid])
+        declared = manifest.get("repository") if isinstance(manifest, dict) else None
+        # `oks team init` writes a `local/<folder>` placeholder identity so a
+        # fresh library passes its own inspect before it has a real remote.
+        # That placeholder is unclaimed: an explicit --repository at link time
+        # (the documented bypass) must win instead of mismatching it.
+        placeholder = isinstance(declared, str) and declared.startswith("local/")
         if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
-                or manifest.get("layout") != "oks" or manifest.get("repository") != repository):
-            raise ValueError("Invalid or mismatched library identity")
+                or manifest.get("layout") != "oks"
+                or (declared != repository and not placeholder)):
+            raise ValueError(
+                f"Invalid or mismatched library identity: settings/library.yaml "
+                f"declares repository {declared!r} but linking as {repository!r}; "
+                "align the manifest repository with the real owner/name and commit, "
+                "or link with the declared identity"
+            )
+    from .linked_sources import web_url_base
+    url_base = web_url_base(manifest, repository, revision)
     entries = []
     cataloged = "records/catalog/knowledge.yaml" in tree
     if cataloged:
@@ -57,7 +71,7 @@ def unified_snapshot(path, revision, repository, name, *, approved_only=False, t
             path, revision, repository, name, approved_only,
             catalog_path="records/catalog/knowledge.yaml",
             source_path=manifest.get("source_index", "raw/sources/index.json"),
-            unified=True, tree=tree,
+            unified=True, tree=tree, url_base=url_base,
         )["entries"]
     indexed = {e["path"] for e in entries}
     regular: list[tuple[str, str]] = []
@@ -146,12 +160,14 @@ def unified_snapshot(path, revision, repository, name, *, approved_only=False, t
             "pending": status == "candidate", "uses": 0, "tags": tags,
             "body": text, "read_only": True,
             "uri": f"oks://team/{name}/" + quote(relative, safe="/"),
-            "url": f"https://github.com/{repository}/blob/{revision}/" + quote(relative, safe="/"),
+            "url": url_base + quote(relative, safe="/") if url_base else None,
             "approval_url": None, "evidence_url": None,
             "metadata": {**meta, "repository": repository, "revision": revision,
                          "status": status, "sha256": digest, "library": name},
         })
+    team = manifest.get("team") if isinstance(manifest.get("team"), dict) else {}
     return {"name": name, "repository": repository, "revision": revision,
-            "layout": "oks", "entries": entries,
+            "layout": "oks", "host": team.get("host"), "clone_url": team.get("clone_url"),
+            "entries": entries,
             "approved_count": sum(e["status"] == "approved" for e in entries),
             "candidate_count": sum(e["pending"] for e in entries)}

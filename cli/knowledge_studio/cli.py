@@ -269,7 +269,8 @@ def recall_cmd(
     if output_format == "json":
         if compact:
             from knowledge_studio.recall import compact_context
-            typer.echo(json.dumps(compact_context(result, explain=explain), ensure_ascii=False, separators=(',', ':')))
+            from knowledge_studio.output import json_default
+            typer.echo(json.dumps(compact_context(result, explain=explain), ensure_ascii=False, separators=(',', ':'), default=json_default))
         else:
             _emit_json(result)
         return
@@ -313,7 +314,7 @@ def recall_cmd(
             console.print(candidate["title"] + ": " + candidate["summary"], markup=False)
     for item in result.get('team_knowledge', []):
         from rich.panel import Panel
-        console.print(Panel(item['body'], title=item['title'], subtitle=item['url'], expand=False))
+        console.print(Panel(item['body'], title=item['title'], subtitle=item.get('url') or item.get('uri'), expand=False))
     if not result["episodic"] and not result["knowledge"] and not result.get('team_knowledge'):
         diag = result.get("diagnostics", {})
         if diag.get("abstained") and diag.get("min_score") is not None:
@@ -401,9 +402,22 @@ def status():
     """Show knowledge base overview."""
     from rich.panel import Panel
 
+    root = store.repo_root()
+    if not (root / "wiki").is_dir():
+        # Uninitialized cwd/config fallback used to report "0 pages", which
+        # reads as a healthy empty KB. Say what is missing and what to run.
+        console.print(Panel.fit(
+            "[bold yellow]Open Knowledge Studio — 未初始化 (not initialized)[/bold yellow]\n"
+            f"[dim]Root: {root}[/dim]\n\n"
+            "这里没有知识库（缺 wiki/），下面的 0 页统计不代表已装好。\n"
+            "新建个人库: [bold]oks init <path>[/bold]\n"
+            "已有知识库: [bold]oks config init --kb-path <path>[/bold] 设为默认，"
+            "或在知识库目录内运行 oks status。",
+            border_style="yellow",
+        ))
+        raise typer.Exit(1)
     digest = store.wiki_digest()
     drafts = store.list_drafts()
-    root = store.repo_root()
 
     raw_count = 0
     raw_d = store.raw_dir()
@@ -435,6 +449,26 @@ def status():
         f"Types: {', '.join(f'{k}={v}' for k, v in digest['types'].items())}",
         border_style="cyan",
     ))
+
+
+@app.command(rich_help_panel="Maintenance & Quality")
+def doctor(output_format: str = typer.Option("text", "--format", help="text or json")):
+    """Read-only onboarding preflight: Python/Git/PATH/config/KB/team/hook."""
+    output_format = _validate_output_format(output_format) if output_format != "text" else "text"
+    from knowledge_studio.doctor import doctor_report
+
+    report = doctor_report()
+    if output_format == "json":
+        _emit_json(report)
+    else:
+        marks = {"ok": "[green]✓[/green]", "warning": "[yellow]![/yellow]", "error": "[red]✗[/red]"}
+        for check in report["checks"]:
+            console.print(f"{marks[check['state']]} {check['name']}: {check['detail']}", markup=True)
+            if check.get("fix"):
+                console.print(f"    fix: {check['fix']}", markup=False)
+        console.print(f"doctor: {report['status']}", markup=False)
+    if report["status"] == "error":
+        raise typer.Exit(1)
 
 
 @app.command(rich_help_panel="Maintenance & Quality")

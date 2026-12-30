@@ -561,6 +561,7 @@ def main() -> int:
     agreement = None
     learned = []
     continuation = None
+    team_hits = []
 
     if recall is not None and recallable_prompt:
         state["n"] += 1
@@ -580,6 +581,8 @@ def main() -> int:
                               feedback_subject=os.environ.get("OKS_FEEDBACK_SUBJECT"), feedback_project=os.environ.get("OKS_FEEDBACK_PROJECT"), workspace=Path(cwd))
             learned = response.get("task_context", {}).get("candidates", [])
             continuation = response.get('continuation')
+            if params.get("team_inject"):
+                team_hits = response.get("team_knowledge", []) or []
             hits = response.get("knowledge", [])
             diagnostics = response.get("diagnostics", {})
             excluded = diagnostics.get("task_context", {}).get("excluded_counts", {})
@@ -787,6 +790,23 @@ def main() -> int:
                 lines.append(f"    {preview}")
             if h.get("load_command"):
                 lines.append(f"    按需加载（尚未部署或执行）：{h['load_command']}")
+        sections.append("\n".join(lines))
+
+    # Team knowledge section (opt-in via recall.team_inject; human-reviewed
+    # only, labelled with source library + commit so provenance is visible)
+    if team_hits:
+        lines = [
+            "## 团队知识（已人审）",
+            "来自关联团队库的已审核知识（只读；与当前事实冲突以最新为准）：",
+        ]
+        for h in team_hits[:topn]:
+            title = str(h.get("title", "")).strip()
+            library = str(h.get("library_id") or h.get("repository") or "team").strip()
+            revision = str(h.get("revision", ""))[:12]
+            preview = re.sub(r"\s+", " ", str(h.get("body", ""))).strip()[:200]
+            lines.append(f"- {title} [team:{library}@{revision}] {h.get('uri', '')}")
+            if preview:
+                lines.append(f"    {preview}")
         sections.append("\n".join(lines))
 
     # Mail section (delivery already loaded above)

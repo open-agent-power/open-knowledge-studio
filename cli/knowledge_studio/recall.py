@@ -294,6 +294,10 @@ def load_recall_params(root=None):
         # v0.6.0: inject token budget (CV from karpathy-wiki L0-L3)
         "inject_budget_chars": 4000, "inject_per_page_chars": 200,
         "inject_title_only_floor": 0.5,
+        # Opt-in: also inject human-reviewed team_knowledge via the prompt
+        # hook. Default off; a team manifest may recommend turning it on
+        # (onboarding.team_recall_inject), the member's own settings decide.
+        "team_inject": False,
     }
 
     # 1. settings/recall.yaml (per-instance, git-synced)
@@ -312,6 +316,7 @@ def load_recall_params(root=None):
             params["recall_minlen"] = int(rc.get("minlen", params["recall_minlen"]))
             params["recall_cooldown"] = int(rc.get("cooldown", params["recall_cooldown"]))
             params["recall_min_score"] = float(rc.get("min_score", params["recall_min_score"]))
+            params["team_inject"] = bool(rc.get("team_inject", data.get("team_inject", False)))
             params["posttool_mode"] = str(pc.get("mode", params["posttool_mode"]))
             params["posttool_signal_rel_floor"] = float(pc.get("signal_rel_floor", params["posttool_signal_rel_floor"]))
             params["conflict_window"] = int(cc.get("window", params["conflict_window"]))
