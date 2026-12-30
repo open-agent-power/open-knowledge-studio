@@ -128,21 +128,91 @@ def _snapshot(path, revision, repository, name, approved_only=False):
     return _catalog_snapshot(path, revision, repository, name, approved_only, tree=tree)
 
 
+def manifest_at(path, revision="HEAD"):
+    """Committed settings/library.yaml as a dict ({} when absent/invalid)."""
+    if not _has_blob(path, revision, "settings/library.yaml"):
+        return {}
+    try:
+        data = yaml.safe_load(_blob(path, revision, "settings/library.yaml"))
+    except yaml.YAMLError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def web_url_base(manifest, repository, revision):
+    """Blob URL prefix, or None when the host is not GitHub.
+
+    repository is only an owner/name identity label; fabricating a
+    github.com URL for a Codeup/GitLab/other-hosted library sends members
+    to a wrong (or someone else's) repository. The manifest declares the
+    real host/clone_url; without a manifest we keep the legacy GitHub
+    assumption so existing catalog libraries keep working.
+    """
+    team = manifest.get("team") if isinstance(manifest, dict) else None
+    team = team if isinstance(team, dict) else {}
+    host = str(team.get("host") or "").strip().lower()
+    clone_url = str(team.get("clone_url") or "").strip()
+    if host and host != "github":
+        return None
+    if clone_url and "github.com" not in clone_url:
+        return None
+    return f"https://github.com/{repository}/blob/{revision}/"
+
+
 def repository_at(path, revision="HEAD"):
-    """Discover identity from committed metadata or an existing Git remote."""
+    """Discover identity from committed metadata or an existing Git remote.
+
+    Errors name exactly what is missing (no manifest / manifest without a
+    valid repository / no origin / non-GitHub origin) so a new member or
+    Agent can fix it instead of guessing from a generic failure.
+    """
+    seen = []
     for relative in ("settings/library.yaml", "records/catalog/knowledge.yaml", "catalog/knowledge.yaml"):
         if _has_blob(path, revision, relative):
-            data = yaml.safe_load(_blob(path, revision, relative))
+            seen.append(relative)
+            try:
+                data = yaml.safe_load(_blob(path, revision, relative))
+            except yaml.YAMLError as exc:
+                raise ValueError(
+                    f"{relative} is committed but is not valid YAML ({exc}); "
+                    "fix it and commit, it must declare 'repository: owner/name'"
+                ) from exc
             repository = data.get("repository") if isinstance(data, dict) else None
             if isinstance(repository, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
                 return repository
-    remote = _git(path, "config", "--get", "remote.origin.url").decode("utf-8", errors="replace").strip()
+    if seen:
+        raise ValueError(
+            f"{seen[0]} exists but declares no valid 'repository: owner/name' identity; "
+            "add that field and commit it, or link explicitly with "
+            "`oks sources link <path> --name <name> --repository <owner/name>`"
+        )
+    try:
+        remote = _git(path, "config", "--get", "remote.origin.url").decode("utf-8", errors="replace").strip()
+    except ValueError:
+        remote = ""
+    if not remote:
+        raise ValueError(
+            "cannot identify this library: no committed settings/library.yaml "
+            "(with 'repository: owner/name') and no git remote 'origin'. "
+            "Create and commit settings/library.yaml (new team libraries get one "
+            "from `oks team init`), add an origin, or link explicitly with "
+            "`oks sources link <path> --name <name> --repository <owner/name>`"
+        )
     match = re.fullmatch(
         r"(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?",
         remote,
     )
     if not match:
-        raise ValueError("Linked knowledge library needs repository identity in settings/library.yaml or origin")
+        host_match = re.search(r"(?:@|://)([^/:]+)", remote)
+        host = host_match[1] if host_match else "unknown host"
+        raise ValueError(
+            f"git remote 'origin' is not a GitHub remote ({host}), so the "
+            "repository identity cannot be inferred from it; commit "
+            "settings/library.yaml declaring 'repository: owner/name' "
+            "(plus team.clone_url/team.host for the real address), or link "
+            "explicitly with `oks sources link <path> --name <name> "
+            "--repository <owner/name>`"
+        )
     return match[1]
 
 
@@ -151,11 +221,30 @@ def inspect_library(path, revision="HEAD"):
     path = Path(path).expanduser().resolve()
     if revision != "HEAD" and not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Use HEAD or a complete Git commit SHA")
-    sha = _git(path, "rev-parse", "--verify", revision + "^{commit}").decode().strip()
+    if not path.exists():
+        raise ValueError(f"path does not exist: {path}; clone the team library first, then inspect the clone")
+    try:
+        sha = _git(path, "rev-parse", "--verify", revision + "^{commit}").decode().strip()
+    except ValueError as exc:
+        if not (path / ".git").exists():
+            raise ValueError(
+                f"not a Git repository: {path} (no .git); clone the team library "
+                "or create one with `oks team init <path>`"
+            ) from exc
+        raise ValueError(
+            f"revision {revision!r} cannot be read in {path}; the repository may "
+            "have no commits yet — commit the library (including "
+            "settings/library.yaml) first, only committed content can be linked"
+        ) from exc
     repository = repository_at(path, sha)
+    manifest = manifest_at(path, sha)
     result = {"path": str(path), "repository": repository, "revision": sha,
               "read_only": True, "validation": "readme_only", "readme": None,
-              "status": "missing_readme"}
+              "status": "missing_readme",
+              # Onboarding contract for the installing Agent; unknown fields
+              # are passed through, old CLIs simply never read them.
+              "manifest": {key: manifest[key] for key in
+                           ("kind", "team", "onboarding", "review") if key in manifest}}
     for name in ("README.md", "readme.md"):
         if _has_blob(path, sha, name):
             raw = _blob(path, sha, name)
@@ -171,7 +260,7 @@ def inspect_library(path, revision="HEAD"):
 
 def _catalog_snapshot(path, revision, repository, name, approved_only=False,
                       catalog_path="catalog/knowledge.yaml", source_path="sources/index.json",
-                      unified=False, *, tree=None):
+                      unified=False, *, tree=None, url_base="github"):
     tree = tree if tree is not None else _tree_entries(path, revision)
     catalog_oid = _require_regular_blob(tree, catalog_path)
     source_oid = _require_regular_blob(tree, source_path)
@@ -245,7 +334,8 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
 
     blobs = _blobs_by_oid(path, needed_oids)
     entries = []
-    base = f"https://github.com/{repository}/blob/{revision}/"
+    base = (f"https://github.com/{repository}/blob/{revision}/"
+            if url_base == "github" else url_base)
     for row, identifier, relative, status, title, topics, body_oid, approval, approval_oid in prepared:
         body = blobs[body_oid]
         digest = hashlib.sha256(body).hexdigest()
@@ -298,8 +388,8 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
                 "uses": 0,
                 "tags": topics,
                 "body": body.decode("utf-8"),
-                "url": base + quote(relative, safe="/"),
-                "approval_url": base + quote(approval, safe="/") if approval else None,
+                "url": base + quote(relative, safe="/") if base else None,
+                "approval_url": base + quote(approval, safe="/") if base and approval else None,
                 "evidence_url": (
                     original.get("url")
                     if str(original.get("url", "")).startswith("https://")
@@ -326,7 +416,7 @@ def _catalog_snapshot(path, revision, repository, name, approved_only=False,
     }
 
 
-def catalog(root, *, approved_only=False):
+def catalog(root, *, approved_only=False, summary=False):
     sources, warnings = [], []
     try:
         configured = configuration(root)
@@ -342,6 +432,17 @@ def catalog(root, *, approved_only=False):
             warnings.append(
                 source.get("name", "source") + ": unavailable; excluded from recall"
             )
+    if summary:
+        # Agent-facing listing: metadata only. Full bodies stay available
+        # via catalog(summary=False) / `oks sources list --full` and fs read.
+        sources = [
+            {**source, "entries": [
+                {**{k: v for k, v in entry.items() if k != "body"},
+                 "body_chars": len(entry.get("body", ""))}
+                for entry in source.get("entries", [])
+            ]}
+            for source in sources
+        ]
     return {"sources": sources, "warnings": warnings}
 
 

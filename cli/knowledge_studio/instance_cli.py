@@ -463,6 +463,26 @@ def team_init(
         "--force",
         help="Scaffold into a non-empty directory that is not already a knowledge base.",
     ),
+    repository: Optional[str] = typer.Option(
+        None, "--repository",
+        help="Library identity 'owner/name' written to settings/library.yaml (default: local/<folder> placeholder).",
+    ),
+    clone_url: Optional[str] = typer.Option(
+        None, "--clone-url", help="Real Git clone URL (GitHub/Codeup/GitLab/...) recorded in the manifest.",
+    ),
+    host: Optional[str] = typer.Option(
+        None, "--host", help="Git host: github | codeup | gitlab | other (default: inferred from --clone-url).",
+    ),
+    feishu_url: Optional[str] = typer.Option(
+        None, "--feishu-url", help="Feishu wiki/space URL (human-facing board layer) recorded in the manifest.",
+    ),
+    admin: list[str] = typer.Option(
+        [], "--admin", help="Team admin/reviewer name or account; repeatable.",
+    ),
+    acceptance_query: Optional[str] = typer.Option(
+        None, "--acceptance-query",
+        help="Recall query that must hit a human-reviewed team wiki after install.",
+    ),
 ):
     """Create a shared team instance on top of the normal OKS scaffold.
 
@@ -474,6 +494,10 @@ def team_init(
     team_name = " ".join((name or root.name).split())
     if not team_name:
         team_name = "Knowledge Studio Team"
+    if repository is not None and not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
+        raise typer.BadParameter("--repository must be owner/name")
+    if host is not None and host not in {"github", "codeup", "gitlab", "other"}:
+        raise typer.BadParameter("--host must be github, codeup, gitlab or other")
 
     # Reuse the well-tested personal scaffold so both modes share the same
     # non-empty-directory guard, asset materialization, git setup, and active
@@ -507,8 +531,56 @@ def team_init(
             f"# {team_name}\n\n"
             "Shared context for the team knowledge workspace.\n",
         )
+    # settings/library.yaml is the team manifest: repository identity for
+    # sources inspect/link plus the onboarding contract an installing Agent
+    # reads (clone address, Feishu board, defaults, acceptance query).
+    # Without it, a fresh team library failed its own `sources inspect`.
+    # Unknown fields are ignored by older CLIs; never overwrite an existing
+    # manifest (upgrade/rerun preserves the team's edits).
+    manifest_path = root / "settings" / "library.yaml"
+    manifest_note = "settings/library.yaml (kept existing)"
+    if not manifest_path.exists():
+        slug = re.sub(r"[^\w.-]+", "-", root.name).strip("-._").lower() or "team-knowledge"
+        repo_identity = repository or f"local/{slug}"
+        inferred_host = host or (
+            "github" if clone_url and "github.com" in clone_url else
+            "codeup" if clone_url and "codeup" in clone_url else
+            "gitlab" if clone_url and "gitlab" in clone_url else "other"
+        )
+        admins_yaml = "[" + ", ".join(yaml_string(a) for a in admin) + "]"
+        write_team_file(
+            manifest_path,
+            "# Team knowledge library manifest — machine-readable onboarding contract.\n"
+            "# Commit this file: sources inspect/link only read committed content.\n"
+            "# No credentials here; private-repo auth uses each member's own Git login.\n"
+            "schema_version: 1\n"
+            "layout: oks\n"
+            "kind: team\n"
+            f"repository: {yaml_string(repo_identity)}  # required identity, owner/name\n"
+            "team:\n"
+            f"  name: {yaml_string(team_name)}\n"
+            f"  clone_url: {yaml_string(clone_url or '')}  # real Git address members clone\n"
+            f"  host: {inferred_host}  # github | codeup | gitlab | other\n"
+            "  default_branch: main\n"
+            f"  feishu_url: {yaml_string(feishu_url or '')}  # human-facing board layer\n"
+            f"  admins: {admins_yaml}\n"
+            "onboarding:\n"
+            "  personal_kb_path: ~/Documents/knowledge/personal\n"
+            f"  clone_dir: ~/Documents/knowledge/{slug}\n"
+            "  hook: ask  # on | off | ask\n"
+            "  team_recall_inject: false  # auto-inject team knowledge via hook (opt-in)\n"
+            f"  acceptance_query: {yaml_string(acceptance_query or '')}  # must hit a human-reviewed wiki\n"
+            "review:\n"
+            "  policy: Team wiki enters team_knowledge only after human review (human_reviewed_at).\n"
+            f"  reviewers: {admins_yaml}\n"
+            "  note: New wiki pages are provisional until a reviewer approves them.\n",
+        )
+        manifest_note = f"settings/library.yaml (repository: {repo_identity})"
+        if repository is None:
+            manifest_note += " — edit repository/clone_url to the real values before sharing"
     console.print(
         f"\n[bold green]Team knowledge studio ready:[/bold green] {root}\n"
+        f"  manifest: {manifest_note}\n"
         f"  team profile: profiles/team.md ({team_name})\n\n"
         "Create shared knowledge and dated goals when needed.\n"
         "Each member links this independent repository through their personal "
@@ -543,7 +615,8 @@ def skills_install(
     all_bundled: bool = typer.Option(False,'--all-bundled',help='Opt in to legacy and specialized bundled Skills'),
     consolidate: bool = typer.Option(False,'--consolidate',help='Archive old bundled host Skills and keep the minimal core entry'),
     global_install: bool = typer.Option(False, "--global", help="Install only oh-my-oks into one global host directory"),
-    editor: Optional[str] = typer.Option(None, "--editor", help="Global host: codex, claude or agents"),
+    editor: Optional[str] = typer.Option(None, "--editor", help="Global host: codex, claude, agents, or custom (with --skills-dir)"),
+    skills_dir: Optional[str] = typer.Option(None, "--skills-dir", help="For --editor custom: the host's verified Skill directory (contains skill folders)"),
 ) -> None:
     """Materialize bundled skills into supported Agent directories (current KB).
 
@@ -552,18 +625,18 @@ def skills_install(
     """
     if global_install:
         if all_bundled or consolidate or not editor:
-            raise typer.BadParameter("Use --global --editor codex|claude|agents; do not combine with --all-bundled or --consolidate")
+            raise typer.BadParameter("Use --global --editor codex|claude|agents|custom [--skills-dir DIR]; do not combine with --all-bundled or --consolidate")
         from . import skill_bundle
         base = _asset_source()
         if base is None:
             raise typer.BadParameter("Bundled assets unavailable; reinstall OKS")
         try:
-            _emit_json(skill_bundle.install_global(base, editor, overwrite=force))
+            _emit_json(skill_bundle.install_global(base, editor, overwrite=force, skills_dir=skills_dir))
         except (OSError, ValueError) as exc:
             raise typer.BadParameter(str(exc))
         return
-    if editor:
-        raise typer.BadParameter("--editor is for --global installation")
+    if editor or skills_dir:
+        raise typer.BadParameter("--editor/--skills-dir are for --global installation")
     root = Path.cwd()
     if not (root / "wiki").is_dir():
         console.print("[red]Not in a knowledge base directory (no wiki/).[/red]")

@@ -38,9 +38,12 @@ def sources_inspect(path: Path, revision: str = typer.Option('HEAD', '--revision
 
 
 @sources_app.command('list')
-def sources_list():
+def sources_list(
+    summary: bool = typer.Option(True, '--summary/--full',
+                                 help='Summary (default): metadata only, no entry bodies. --full dumps full bodies.'),
+):
     from .linked_sources import catalog
-    _emit_json(catalog(_instance_root(None)))
+    _emit_json(catalog(_instance_root(None), summary=summary))
 
 
 @sources_app.command('unlink')
